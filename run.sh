@@ -11,7 +11,9 @@ echo "Building Parrocchettami..."
 cd "$APP_DIR"
 swift build -c release 2>&1
 
-BIN_SRC="$(swift build -c release --show-bin-path)/Parrocchettami"
+BIN_DIR="$(swift build -c release --show-bin-path)"
+BIN_SRC="$BIN_DIR/Parrocchettami"
+DIARIZER_SRC="$BIN_DIR/ParrocchettamiDiarizer"
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
@@ -19,6 +21,7 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
 
 cp "$BIN_SRC" "$APP_BUNDLE/Contents/MacOS/Parrocchettami"
+cp "$DIARIZER_SRC" "$APP_BUNDLE/Contents/Resources/bin/ParrocchettamiDiarizer"
 cp "$SCRIPT_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
 cp "$SCRIPT_DIR/THIRD_PARTY_NOTICES.md" "$APP_BUNDLE/Contents/Resources/THIRD_PARTY_NOTICES.md"
 mkdir -p "$APP_BUNDLE/Contents/Resources/Tutorial"
@@ -37,6 +40,8 @@ if [ -f "$APP_BUNDLE/Contents/Resources/bin/opusdec" ]; then
     codesign --force --sign - "$APP_BUNDLE/Contents/Resources/lib/"*.dylib >/dev/null 2>&1 || true
     codesign --force --sign - --entitlements "$APP_DIR/Helper.entitlements" "$APP_BUNDLE/Contents/Resources/bin/opusdec" >/dev/null 2>&1 || true
 fi
+codesign --force --sign - --entitlements "$APP_DIR/Helper.entitlements" \
+    "$APP_BUNDLE/Contents/Resources/bin/ParrocchettamiDiarizer" >/dev/null 2>&1 || true
 
 # --- App Icon ---
 ICON_SOURCE="$SCRIPT_DIR/parrocchettami.icon"

@@ -77,7 +77,9 @@ final class HistoryEntryTests: XCTestCase {
           "id": "11111111-1111-1111-1111-111111111111",
           "fileName": "legacy.wav",
           "text": "Legacy transcript",
-          "words": [],
+          "words": [
+            { "w": "Legacy", "start": 0.0, "end": 0.4, "conf": 0.9 }
+          ],
           "frameSec": 0.08,
           "date": 1700000000,
           "audioDuration": 8.5
@@ -90,6 +92,7 @@ final class HistoryEntryTests: XCTestCase {
         XCTAssertFalse(decoded.isArchived)
         XCTAssertEqual(decoded.originalText, "Legacy transcript")
         XCTAssertEqual(decoded.outputFormat, .markdown)
+        XCTAssertNil(decoded.words.first?.speaker)
     }
 
     func testRenameOnlyChangesTheTargetEntry() throws {

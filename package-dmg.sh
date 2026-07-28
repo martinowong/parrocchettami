@@ -60,6 +60,12 @@ fi
 swift build "${BUILD_ARGS[@]}"
 BIN_DIR="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)"
 APP_EXECUTABLE="$BIN_DIR/$APP_NAME"
+DIARIZER_EXECUTABLE="$BIN_DIR/ParrocchettamiDiarizer"
+
+if [[ ! -x "$DIARIZER_EXECUTABLE" ]]; then
+    echo "ERROR: Missing diarization helper: $DIARIZER_EXECUTABLE"
+    exit 1
+fi
 
 rm -rf "$WORK_DIR"
 rm -f "$DMG_PATH" "$DMG_PATH.sha256" "$LATEST_DMG_PATH" "$LATEST_SHA256_PATH"
@@ -72,6 +78,7 @@ mkdir -p "$APP_BUNDLE/Contents/Resources/lib"
 /bin/cp -X "$APP_EXECUTABLE" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 /usr/bin/ditto "$SPARKLE_FRAMEWORK_SOURCE" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
 /bin/cp -X "$CLI_SOURCE" "$APP_BUNDLE/Contents/Resources/bin/parakeet-cli"
+/bin/cp -X "$DIARIZER_EXECUTABLE" "$APP_BUNDLE/Contents/Resources/bin/ParrocchettamiDiarizer"
 "$SCRIPT_DIR/scripts/bundle-opusdec.sh" "$APP_BUNDLE" --required
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME" "$APP_BUNDLE/Contents/Resources/bin/"*
 
@@ -160,6 +167,10 @@ codesign --force --deep --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE/C
 # parakeet-cli from GitHub release — ad-hoc sign it so codesign --verify passes
 codesign --remove-signature "$APP_BUNDLE/Contents/Resources/bin/parakeet-cli" 2>/dev/null || true
 codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/bin/parakeet-cli"
+codesign --remove-signature "$APP_BUNDLE/Contents/Resources/bin/ParrocchettamiDiarizer" 2>/dev/null || true
+codesign --force --options runtime --entitlements "$HELPER_ENTITLEMENTS" --sign "$SIGN_IDENTITY" \
+    "$APP_BUNDLE/Contents/Resources/bin/ParrocchettamiDiarizer"
+codesign --verify --strict --verbose=2 "$APP_BUNDLE/Contents/Resources/bin/ParrocchettamiDiarizer"
 for dylib in "$APP_BUNDLE/Contents/Resources/lib/"*.dylib; do
     [[ -e "$dylib" ]] || continue
     codesign --remove-signature "$dylib" 2>/dev/null || true

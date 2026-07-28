@@ -46,6 +46,7 @@ struct ContentView: View {
     @StateObject private var modelInstaller = ModelInstaller()
     @AppStorage("historyRetentionLimit") private var historyRetentionLimit = 0
     @AppStorage("hasCompletedTutorialV1") private var hasCompletedTutorial = false
+    @AppStorage("speakerDiarizationEnabled") private var speakerDiarizationEnabled = false
     @AppStorage("defaultTranscriptionLanguage") private var defaultTranscriptionLanguage = ""
 
     @State private var selectedFile: URL?
@@ -1030,12 +1031,19 @@ struct ContentView: View {
                 }
             }
             do {
-                let result = try await transcriber.transcribe(fileURL: url, language: selectedLanguage)
+                let result = try await transcriber.transcribe(
+                    fileURL: url,
+                    language: selectedLanguage,
+                    diarizationEnabled: speakerDiarizationEnabled
+                )
                 await MainActor.run {
                     transcriber.transcriptionResult = result
                     let shouldSuggestTitle = displayName != nil || fileName.localizedCaseInsensitiveContains("recording")
+                    let spokenText = result.words.isEmpty
+                        ? result.text
+                        : result.words.map(\.w).joined(separator: " ")
                     let storedName = shouldSuggestTitle
-                        ? HistoryEntry.suggestedTitle(from: result.text, fallback: fileName)
+                        ? HistoryEntry.suggestedTitle(from: spokenText, fallback: fileName)
                         : fileName
                     let entry = history.add(
                         from: result,

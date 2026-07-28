@@ -77,3 +77,27 @@ built from the Homebrew `opus-tools` package.
 OpenSSL 3 is licensed under the Apache License 2.0. Copyright belongs to the
 OpenSSL Project Authors. License text and source distributions are available
 from the OpenSSL project site.
+
+## FluidAudio
+
+Source: https://github.com/FluidInference/FluidAudio
+
+The optional speaker-diarization helper uses FluidAudio, distributed under
+the Apache License 2.0. Copyright belongs to FluidInference and FluidAudio
+contributors.
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+## pyannote Community-1 speaker diarization models
+
+Core ML conversion:
+https://huggingface.co/FluidInference/speaker-diarization-coreml
+
+The optional downloaded diarization models are derived from pyannote
+Community-1 components and are distributed under Creative Commons
+Attribution 4.0 International (CC BY 4.0):
+
+https://creativecommons.org/licenses/by/4.0/
+
+Parrocchettami does not claim endorsement by pyannoteAI, FluidInference, or
+the original model authors.

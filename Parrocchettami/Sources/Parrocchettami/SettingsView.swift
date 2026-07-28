@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @AppStorage("historyRetentionLimit") private var historyRetentionLimit = 0
+    @AppStorage("speakerDiarizationEnabled") private var speakerDiarizationEnabled = false
     @AppStorage("defaultTranscriptionLanguage") private var defaultTranscriptionLanguage = ""
     @EnvironmentObject private var appUpdater: AppUpdater
 
@@ -33,6 +34,15 @@ struct SettingsView: View {
                     Text(historyRetentionLimit == 0
                          ? "Transcripts are kept until you delete them."
                          : "Archived transcripts are always kept. When this limit is reached, the oldest unarchived transcripts are permanently removed.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Section("Experimental") {
+                    Toggle("Identify speakers", isOn: $speakerDiarizationEnabled)
+
+                    Text("Adds Speaker 1, Speaker 2, and similar labels after transcription. The first use downloads approximately 25 MB; audio remains on this Mac.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

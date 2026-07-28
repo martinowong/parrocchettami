@@ -14,6 +14,7 @@ class Transcriber: ObservableObject {
     private var cliPath: String?
     private var modelPath: String?
     private let processRunner = ProcessRunner()
+    private lazy var speakerDiarization = SpeakerDiarizationService(processRunner: processRunner)
     private let cancelLock = NSLock()
     private let transcriptionLock = NSLock()
     private var pendingCancel = false
@@ -80,7 +81,11 @@ class Transcriber: ObservableObject {
         debugLog = log
     }
 
-    func transcribe(fileURL: URL, language: String = "") async throws -> TranscriptionResult {
+    func transcribe(
+        fileURL: URL,
+        language: String = "",
+        diarizationEnabled: Bool = false
+    ) async throws -> TranscriptionResult {
         let acquiredTranscriptionSlot = transcriptionLock.withLock { () -> Bool in
             guard !transcriptionInProgress else { return false }
             transcriptionInProgress = true
@@ -241,15 +246,36 @@ class Transcriber: ObservableObject {
                 )
             }
 
+            var result = TranscriptionResult.merging(completedSections)
+            var diarizationNote = ""
+            if diarizationEnabled, !result.words.isEmpty {
+                await MainActor.run { transcriptionPhase = .diarizing }
+                do {
+                    let segments = try await speakerDiarization.diarize(
+                        audioURL: wavFile,
+                        workingDirectory: tempDir
+                    )
+                    result = result.assigningSpeakers(from: segments)
+                    let speakerCount = Set(segments.map(\.speaker)).count
+                    diarizationNote =
+                        "\nSpeaker diarization: \(segments.count) segments, \(speakerCount) speakers.\n"
+                } catch ProcessRunnerError.cancelled {
+                    throw TranscriberError.cancelled
+                } catch {
+                    // Diarization is experimental and must never discard a successful transcript.
+                    diarizationNote =
+                        "\nSpeaker diarization unavailable; transcript kept without labels: \(error.localizedDescription)\n"
+                }
+            }
             await MainActor.run {
                 transcriptionPhase = .formatting
                 transcriptionProgress = 1
             }
-            let result = TranscriptionResult.merging(completedSections)
             let fallbackNote = cpuFallbackCount == 0
                 ? ""
                 : "\n\(cpuFallbackCount) section(s) used the CPU fallback after Metal ran out of memory.\n"
-            let finalDebugLog = "\(logMsg)\(fallbackNote)\n\(sectionLogs.joined(separator: "\n\n"))"
+            let finalDebugLog =
+                "\(logMsg)\(fallbackNote)\(diarizationNote)\n\(sectionLogs.joined(separator: "\n\n"))"
             await MainActor.run {
                 debugLog = finalDebugLog
             }
@@ -672,6 +698,7 @@ enum TranscriptionPhase: Equatable {
     case transcribing
     case transcribingSection(Int, Int)
     case retryingOnCPU
+    case diarizing
     case formatting
 
     var title: String {
@@ -688,6 +715,8 @@ enum TranscriptionPhase: Equatable {
             return "Transcribing section \(current) of \(total)"
         case .retryingOnCPU:
             return "Retrying with reduced memory"
+        case .diarizing:
+            return "Identifying speakers"
         case .formatting:
             return "Formatting transcript"
         }
@@ -705,6 +734,21 @@ struct TimedWord: Codable {
     let start: Double
     let end: Double
     let conf: Double
+    let speaker: Int?
+
+    init(
+        w: String,
+        start: Double,
+        end: Double,
+        conf: Double,
+        speaker: Int? = nil
+    ) {
+        self.w = w
+        self.start = start
+        self.end = end
+        self.conf = conf
+        self.speaker = speaker
+    }
 }
 
 struct TranscriptionResponse: Codable {
@@ -736,7 +780,8 @@ extension TranscriptionResult {
                     w: word.w,
                     start: word.start + section.offset,
                     end: word.end + section.offset,
-                    conf: word.conf
+                    conf: word.conf,
+                    speaker: word.speaker
                 )
             }
         }
@@ -750,13 +795,20 @@ extension TranscriptionResult {
 
     func formatted(as format: OutputFormat, grouping: Double = 0.5) -> String {
         switch format {
-        case .markdown, .rtf:
+        case .markdown:
             return text
+        case .rtf:
+            return text.replacingOccurrences(
+                of: #"\*\*(Speaker [0-9]+:)\*\*"#,
+                with: "$1",
+                options: .regularExpression
+            )
         case .timestamped:
             let groups = groupWords(words, grouping: grouping)
             var out = ""
             for group in groups {
-                out += "[\(fmt(group.first!.start))-\(fmt(group.last!.end))] \(group.map(\.w).joined(separator: " "))\n"
+                let speaker = group.first?.speaker.map { "Speaker \($0): " } ?? ""
+                out += "[\(fmt(group.first!.start))-\(fmt(group.last!.end))] \(speaker)\(group.map(\.w).joined(separator: " "))\n"
             }
             return out.trimmingCharacters(in: .whitespacesAndNewlines)
         case .srt:
@@ -765,7 +817,8 @@ extension TranscriptionResult {
             for (i, group) in groups.enumerated() {
                 out += "\(i + 1)\n"
                 out += "\(srtTime(group.first!.start)) --> \(srtTime(group.last!.end))\n"
-                out += "\(group.map(\.w).joined(separator: " "))\n\n"
+                let speaker = group.first?.speaker.map { "Speaker \($0): " } ?? ""
+                out += "\(speaker)\(group.map(\.w).joined(separator: " "))\n\n"
             }
             return out.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -781,7 +834,11 @@ extension TranscriptionResult {
         for word in words {
             if let last = current.last {
                 let gap = word.start - last.end
-                if gap > maxGap || current.count >= maxWords {
+                let speakerChanged =
+                    last.speaker != nil
+                    && word.speaker != nil
+                    && last.speaker != word.speaker
+                if gap > maxGap || current.count >= maxWords || speakerChanged {
                     groups.append(current)
                     current = [word]
                 } else {
@@ -793,6 +850,29 @@ extension TranscriptionResult {
         }
         if !current.isEmpty { groups.append(current) }
         return groups
+    }
+
+    func speakerFormattedText(markdown: Bool) -> String {
+        guard words.contains(where: { $0.speaker != nil }) else { return text }
+
+        var paragraphs: [(speaker: Int?, words: [TimedWord])] = []
+        for word in words {
+            if let lastIndex = paragraphs.indices.last,
+               paragraphs[lastIndex].speaker == word.speaker {
+                paragraphs[lastIndex].words.append(word)
+            } else {
+                paragraphs.append((word.speaker, [word]))
+            }
+        }
+
+        return paragraphs.map { paragraph in
+            let content = paragraph.words.map(\.w).joined(separator: " ")
+            guard let speaker = paragraph.speaker else { return content }
+            return markdown
+                ? "**Speaker \(speaker):** \(content)"
+                : "Speaker \(speaker): \(content)"
+        }
+        .joined(separator: "\n\n")
     }
 
     private func fmt(_ t: Double) -> String {

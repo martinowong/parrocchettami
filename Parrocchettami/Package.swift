@@ -6,6 +6,10 @@ let package = Package(
     platforms: [.macOS(.v14)],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", "2.9.4"..<"3.0.0"),
+        .package(
+            url: "https://github.com/FluidInference/FluidAudio.git",
+            exact: "0.15.5"
+        ),
     ],
     targets: [
         .executableTarget(
@@ -17,6 +21,13 @@ let package = Package(
             linkerSettings: [
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
             ]
+        ),
+        .executableTarget(
+            name: "ParrocchettamiDiarizer",
+            dependencies: [
+                .product(name: "FluidAudio", package: "FluidAudio"),
+            ],
+            path: "Sources/ParrocchettamiDiarizer"
         ),
         .testTarget(
             name: "ParrocchettamiTests",

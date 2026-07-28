@@ -74,6 +74,10 @@ struct TranscriptView: View {
         ConfidenceReview.lowConfidenceWords(in: result.words).count
     }
 
+    private var speakerCount: Int {
+        Set(result.words.compactMap(\.speaker)).count
+    }
+
     private var confidenceReviewIsVisible: Bool {
         showConfidenceReview || tutorialStep == .review
     }
@@ -378,6 +382,11 @@ struct TranscriptView: View {
 
             metadataSeparator
             Text(languageName)
+
+            if speakerCount > 0 {
+                metadataSeparator
+                Text(speakerCount == 1 ? "1 speaker" : "\(speakerCount) speakers")
+            }
 
             metadataSeparator
             Text(outputFormat.rawValue)
