@@ -45,6 +45,15 @@ enum ConfidenceReview {
         threshold: Double = defaultThreshold
     ) -> AttributedString {
         var attributed = AttributedString(text)
+        applyHighlights(to: &attributed, words: words, threshold: threshold)
+        return attributed
+    }
+
+    static func applyHighlights(
+        to attributed: inout AttributedString,
+        words: [TimedWord],
+        threshold: Double = defaultThreshold
+    ) {
         var searchStart = attributed.startIndex
 
         for word in words {
@@ -61,7 +70,5 @@ enum ConfidenceReview {
             }
             searchStart = range.upperBound
         }
-
-        return attributed
     }
 }

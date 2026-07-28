@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct TranscriptView: View {
@@ -27,6 +28,7 @@ struct TranscriptView: View {
     @State private var undoStack: [String] = []
     @State private var isEditing = false
     @State private var pendingRichTextAction: RichTextAction?
+    @State private var editorSelection = NSRange(location: 0, length: 0)
     @State private var richTextData: Data?
     @State private var isRenamingTitle = false
     @State private var titleDraft = ""
@@ -163,10 +165,11 @@ struct TranscriptView: View {
                     .padding(.bottom, 22)
 
                 Group {
-                    if isEditableFormat && (!confidenceReviewIsVisible || isEditing) {
+                    if isEditableFormat && isEditing {
                         RichTextEditor(
                             text: $editedText,
                             action: $pendingRichTextAction,
+                            selectedRange: $editorSelection,
                             isEditable: isEditing,
                             searchText: searchText,
                             allowsRichText: outputFormat == .rtf,
@@ -308,12 +311,13 @@ struct TranscriptView: View {
 
     private func transcriptText(_ text: String) -> some View {
         Text(highlightedTranscript(text))
-            .font(outputFormat == .srt
-                  ? .system(size: 12 * interfaceZoom, design: .monospaced)
-                  : .system(size: 15 * interfaceZoom))
-            .lineSpacing((outputFormat == .srt ? 2 : 5) * interfaceZoom)
-            .foregroundStyle(text.isEmpty ? .secondary : .primary)
-            .frame(maxWidth: .infinity, minHeight: 280, alignment: .topLeading)
+        .font(outputFormat == .srt
+              ? .system(size: 12 * interfaceZoom, design: .monospaced)
+              : .system(size: 15 * interfaceZoom))
+        .lineSpacing((outputFormat == .srt ? 2 : 5) * interfaceZoom)
+        .foregroundStyle(text.isEmpty ? .secondary : .primary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, minHeight: 280, alignment: .topLeading)
     }
 
     private var copyButton: some View {
@@ -335,13 +339,15 @@ struct TranscriptView: View {
         HStack(spacing: 4) {
             formatButton("bold", label: "Bold", action: .bold)
             formatButton("italic", label: "Italic", action: .italic)
-            formatButton("underline", label: "Underline", action: .underline)
+            if outputFormat == .rtf {
+                formatButton("underline", label: "Underline", action: .underline)
+            }
         }
     }
 
     private func formatButton(_ symbol: String, label: String, action: RichTextAction) -> some View {
         Button {
-            pendingRichTextAction = action
+            applyFormatting(action)
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 13 * interfaceZoom, weight: .semibold))
@@ -354,10 +360,50 @@ struct TranscriptView: View {
         .help(label)
     }
 
+    private func applyFormatting(_ action: RichTextAction) {
+        if outputFormat == .markdown {
+            let style: MarkdownStyle
+            switch action {
+            case .bold:
+                style = .bold
+            case .italic:
+                style = .italic
+            case .underline, .resetFormatting:
+                return
+            }
+            guard let result = MarkdownFormatting.toggling(
+                style,
+                in: editedText,
+                selection: editorSelection
+            ) else { return }
+            editedText = result.text
+            editorSelection = result.selection
+        } else {
+            pendingRichTextAction = action
+        }
+    }
+
     private func highlightedTranscript(_ text: String) -> AttributedString {
-        var attributed = confidenceReviewIsVisible
-            ? ConfidenceReview.highlightedText(text, words: result.words)
-            : AttributedString(text)
+        var attributed: AttributedString
+        if outputFormat == .markdown {
+            attributed = (try? AttributedString(
+                markdown: text,
+                options: .init(
+                    interpretedSyntax: .full,
+                    failurePolicy: .returnPartiallyParsedIfPossible
+                )
+            )) ?? AttributedString(text)
+        } else if outputFormat == .rtf,
+                  let data = richTextData ?? initialRichTextData,
+                  let richText = NSAttributedString(rtf: data, documentAttributes: nil),
+                  let bridged = try? AttributedString(richText, including: \.appKit) {
+            attributed = bridged
+        } else {
+            attributed = AttributedString(text)
+        }
+        if confidenceReviewIsVisible {
+            ConfidenceReview.applyHighlights(to: &attributed, words: result.words)
+        }
         TranscriptSearch.applyHighlights(to: &attributed, query: searchText)
         return attributed
     }
@@ -492,7 +538,7 @@ struct TranscriptView: View {
 
     private var editingTools: some View {
         HStack(spacing: 8) {
-            if outputFormat == .rtf {
+            if isEditableFormat {
                 formattingButtons
 
                 Divider()

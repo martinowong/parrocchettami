@@ -13,6 +13,7 @@ struct RichTextEditor: NSViewRepresentable {
 
     @Binding var text: String
     @Binding var action: RichTextAction?
+    @Binding var selectedRange: NSRange
     let isEditable: Bool
     let searchText: String
     let allowsRichText: Bool
@@ -33,8 +34,13 @@ struct RichTextEditor: NSViewRepresentable {
         textView.drawsBackground = false
         textView.isEditable = isEditable
         textView.isSelectable = true
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
         textView.textContainerInset = NSSize(width: 0, height: 0)
         textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.heightTracksTextView = false
         textView.font = NSFont.systemFont(ofSize: 15 * interfaceZoom)
         if allowsRichText,
            let initialRTFData,
@@ -59,6 +65,11 @@ struct RichTextEditor: NSViewRepresentable {
             context.coordinator.applyDefaultAttributes(to: textView)
             context.coordinator.isUpdatingFromSwiftUI = false
         }
+        if selectedRange.location != NSNotFound,
+           NSMaxRange(selectedRange) <= textView.string.utf16.count,
+           textView.selectedRange() != selectedRange {
+            textView.setSelectedRange(selectedRange)
+        }
 
         if let action {
             if context.coordinator.handledAction != action {
@@ -75,6 +86,33 @@ struct RichTextEditor: NSViewRepresentable {
         context.coordinator.updateSearchHighlights(in: textView)
     }
 
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsView textView: NSTextView,
+        context: Context
+    ) -> CGSize? {
+        guard let proposedWidth = proposal.width, proposedWidth.isFinite else {
+            return nil
+        }
+
+        let width = max(1, proposedWidth)
+        textView.frame.size.width = width
+        textView.textContainer?.containerSize = NSSize(
+            width: width,
+            height: .greatestFiniteMagnitude
+        )
+
+        guard let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else {
+            return nil
+        }
+
+        layoutManager.ensureLayout(for: textContainer)
+        let laidOutHeight = layoutManager.usedRect(for: textContainer).height
+        let verticalInsets = textView.textContainerInset.height * 2
+        return CGSize(width: width, height: ceil(laidOutHeight + verticalInsets))
+    }
+
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: RichTextEditor
         var isUpdatingFromSwiftUI = false
@@ -89,7 +127,9 @@ struct RichTextEditor: NSViewRepresentable {
             guard !isUpdatingFromSwiftUI,
                   let textView = notification.object as? NSTextView else { return }
             parent.text = textView.string
-            publishRichText(from: textView)
+            if parent.allowsRichText {
+                publishRichText(from: textView)
+            }
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -97,6 +137,11 @@ struct RichTextEditor: NSViewRepresentable {
             let range = textView.selectedRange()
             if range.length > 0 {
                 lastSelectedRange = range
+            }
+            if parent.selectedRange != range {
+                DispatchQueue.main.async {
+                    self.parent.selectedRange = range
+                }
             }
         }
 

@@ -157,7 +157,7 @@ struct TranscriptionProgressView: View {
                 .controlSize(.small)
                 .accessibilityLabel("Transcription in progress")
             VStack(alignment: .leading, spacing: 2) {
-                Text(phase.rawValue)
+                Text(phase.title)
                     .font(.callout.weight(.semibold))
                 HStack(spacing: 6) {
                     Text(fileName.isEmpty ? "Preparing your recording" : fileName)
@@ -185,6 +185,6 @@ struct TranscriptionProgressView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.secondary.opacity(0.14)))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(phase.rawValue), \(fileName.isEmpty ? "preparing your recording" : fileName)")
+        .accessibilityLabel("\(phase.title), \(fileName.isEmpty ? "preparing your recording" : fileName)")
     }
 }

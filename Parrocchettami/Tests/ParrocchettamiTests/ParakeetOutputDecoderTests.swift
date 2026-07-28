@@ -2,6 +2,44 @@ import XCTest
 @testable import Parrocchettami
 
 final class ParakeetOutputDecoderTests: XCTestCase {
+    func testRecognizesMetalOutOfMemoryFailure() {
+        let raw = """
+        ggml_metal_device_init: GPU name: MTL0 (Apple M1)
+        error: Insufficient Memory
+        (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)
+        """
+
+        XCTAssertTrue(
+            ParakeetOutputDecoder.isMetalOutOfMemory(
+                ProcessOutput(terminationStatus: 11, data: Data(raw.utf8))
+            )
+        )
+    }
+
+    func testDoesNotTreatSuccessfulOutputAsMetalOutOfMemory() {
+        let raw = """
+        ggml_metal_device_init: GPU name: MTL0 (Apple M1)
+        {"text":"Insufficient Memory","words":[]}
+        """
+
+        XCTAssertFalse(
+            ParakeetOutputDecoder.isMetalOutOfMemory(
+                ProcessOutput(terminationStatus: 0, data: Data(raw.utf8))
+            )
+        )
+    }
+
+    func testDoesNotTreatGenericMemoryFailureAsMetalOutOfMemory() {
+        XCTAssertFalse(
+            ParakeetOutputDecoder.isMetalOutOfMemory(
+                ProcessOutput(
+                    terminationStatus: 1,
+                    data: Data("error: Insufficient Memory".utf8)
+                )
+            )
+        )
+    }
+
     func testDecodesPrettyPrintedJSONInsideNoisyOutput() throws {
         let raw = """
         ggml_backend_metal_log: noise

@@ -139,63 +139,149 @@ class Transcriber: ObservableObject {
         let wavFile = tempDir.appendingPathComponent("transcribe_input.wav")
 
         let ext = fileURL.pathExtension.lowercased()
-        let inputForCLI: URL
-        if ext == "wav" || ext == "wave" {
-            inputForCLI = tempFile
-        } else {
-            do {
-                await MainActor.run { transcriptionPhase = .converting }
-                try await convertAudioTo16kHzMonoWAV(
-                    sourceURL: tempFile,
-                    destinationURL: wavFile,
-                    processRunner: processRunner,
-                    resourceBaseDir: resourceBaseDir(),
-                    allowSystemOpusDecoderFallback: false
-                )
-                inputForCLI = wavFile
-            } catch AudioConversionError.cancelled {
-                throw TranscriberError.cancelled
-            } catch {
-                throw TranscriberError.processFailed("Cannot convert audio: \(error.localizedDescription)")
-            }
+        do {
+            await MainActor.run { transcriptionPhase = .converting }
+            try await convertAudioTo16kHzMonoWAV(
+                sourceURL: tempFile,
+                destinationURL: wavFile,
+                processRunner: processRunner,
+                resourceBaseDir: resourceBaseDir(),
+                allowSystemOpusDecoderFallback: false
+            )
+        } catch AudioConversionError.cancelled {
+            throw TranscriberError.cancelled
+        } catch {
+            throw TranscriberError.processFailed("Cannot convert audio: \(error.localizedDescription)")
         }
 
-        let fileSize = (try? inputForCLI.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if cancelLock.withLock({ pendingCancel }) {
+            throw TranscriberError.cancelled
+        }
+
+        let chunks: [AudioChunk]
+        do {
+            chunks = try splitAudioForTranscription(
+                sourceURL: wavFile,
+                outputDirectory: tempDir
+            )
+        } catch {
+            throw TranscriberError.processFailed(
+                "Cannot prepare audio sections: \(error.localizedDescription)"
+            )
+        }
+
+        if cancelLock.withLock({ pendingCancel }) {
+            throw TranscriberError.cancelled
+        }
+
+        let fileSize = (try? wavFile.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let logMsg = """
         Transcribing:
           Source: \(fileURL.path)
-          Input:  \(inputForCLI.path) (\(ext.uppercased()) → 16kHz mono WAV)
+          Input:  \(wavFile.path) (\(ext.uppercased()) → 16kHz mono WAV)
           Size:   \(fileSize) bytes
+          Sections: \(chunks.count)
           CLI:    \(cli)
           Model:  \(model)
         """
         await MainActor.run { debugLog = logMsg }
 
-        var args = [
-            "transcribe",
-            "--model", model,
-            "--input", inputForCLI.path,
-            "--json",
-            "--timestamps"
-        ]
-        if !language.isEmpty {
-            args.append(contentsOf: ["--lang", language])
-        }
-
         do {
-            await MainActor.run { transcriptionPhase = .transcribing }
-            let output = try await processRunner.run(
-                executableURL: URL(fileURLWithPath: cli),
-                arguments: args
-            )
-            await MainActor.run { transcriptionPhase = .formatting }
-            return try await decodeParakeetOutput(output)
+            var completedSections: [(result: TranscriptionResult, offset: TimeInterval)] = []
+            var sectionLogs: [String] = []
+            var cpuFallbackCount = 0
+
+            for (index, chunk) in chunks.enumerated() {
+                if cancelLock.withLock({ pendingCancel }) {
+                    throw TranscriberError.cancelled
+                }
+
+                await MainActor.run {
+                    transcriptionPhase = chunks.count == 1
+                        ? .transcribing
+                        : .transcribingSection(index + 1, chunks.count)
+                }
+
+                var args = [
+                    "transcribe",
+                    "--model", model,
+                    "--input", chunk.url.path,
+                    "--json",
+                    "--timestamps"
+                ]
+                if !language.isEmpty {
+                    args.append(contentsOf: ["--lang", language])
+                }
+
+                let section = try await transcribeSection(
+                    cli: cli,
+                    arguments: args
+                )
+                completedSections.append((section.result, chunk.startTime))
+                cpuFallbackCount += section.usedCPUFallback ? 1 : 0
+                sectionLogs.append(
+                    "Section \(index + 1)/\(chunks.count), offset \(String(format: "%.2f", chunk.startTime))s:\n\(section.debugLog)"
+                )
+            }
+
+            await MainActor.run {
+                transcriptionPhase = .formatting
+            }
+            let result = TranscriptionResult.merging(completedSections)
+            let fallbackNote = cpuFallbackCount == 0
+                ? ""
+                : "\n\(cpuFallbackCount) section(s) used the CPU fallback after Metal ran out of memory.\n"
+            let finalDebugLog = "\(logMsg)\(fallbackNote)\n\(sectionLogs.joined(separator: "\n\n"))"
+            await MainActor.run {
+                debugLog = finalDebugLog
+            }
+            return result
         } catch ProcessRunnerError.cancelled {
             throw TranscriberError.cancelled
         } catch let error as TranscriberError {
             throw error
         } catch {
             throw TranscriberError.processFailed("Cannot run parakeet-cli: \(error.localizedDescription)")
+        }
+    }
+
+    private func transcribeSection(
+        cli: String,
+        arguments: [String]
+    ) async throws -> (result: TranscriptionResult, debugLog: String, usedCPUFallback: Bool) {
+        let metalOutput = try await processRunner.run(
+            executableURL: URL(fileURLWithPath: cli),
+            arguments: arguments
+        )
+
+        guard ParakeetOutputDecoder.isMetalOutOfMemory(metalOutput) else {
+            let decoded = try ParakeetOutputDecoder.decode(metalOutput)
+            return (decoded.result, decoded.debugLog, false)
+        }
+
+        await MainActor.run { transcriptionPhase = .retryingOnCPU }
+        var cpuEnvironment = minimalSubprocessEnvironment()
+        cpuEnvironment["PARAKEET_DEVICE"] = "cpu"
+        let cpuOutput = try await processRunner.run(
+            executableURL: URL(fileURLWithPath: cli),
+            arguments: arguments,
+            environment: cpuEnvironment
+        )
+
+        do {
+            let decoded = try ParakeetOutputDecoder.decode(cpuOutput)
+            return (decoded.result, decoded.debugLog, true)
+        } catch {
+            throw TranscriberError.processFailed(
+                """
+                This Mac ran out of graphics memory. Parrocchettami automatically retried that audio section on the CPU, but the retry also failed.
+
+                Close memory-heavy apps and try again.
+
+                CPU fallback details:
+                \(error.localizedDescription)
+                """
+            )
         }
     }
 
@@ -256,15 +342,17 @@ class Transcriber: ObservableObject {
         }
     }
 
-    @MainActor
-    private func decodeParakeetOutput(_ output: ProcessOutput) throws -> TranscriptionResult {
-        let decoded = try ParakeetOutputDecoder.decode(output)
-        debugLog = decoded.debugLog
-        return decoded.result
-    }
 }
 
 enum ParakeetOutputDecoder {
+    static func isMetalOutOfMemory(_ output: ProcessOutput) -> Bool {
+        guard output.terminationStatus != 0 else { return false }
+        let normalized = output.text.lowercased()
+        return normalized.contains("kiogpucommandbuffercallbackerroroutofmemory")
+            || (normalized.contains("ggml_metal")
+                && normalized.contains("insufficient memory"))
+    }
+
     static func decode(_ output: ProcessOutput) throws -> (result: TranscriptionResult, debugLog: String) {
         let raw = output.text
         let sanitized = sanitizeJSONOutput(raw)
@@ -559,12 +647,33 @@ enum TranscriberError: LocalizedError {
     }
 }
 
-enum TranscriptionPhase: String {
+enum TranscriptionPhase: Equatable {
     case idle
-    case preparing = "Preparing audio"
-    case converting = "Converting audio"
-    case transcribing = "Transcribing audio"
-    case formatting = "Formatting transcript"
+    case preparing
+    case converting
+    case transcribing
+    case transcribingSection(Int, Int)
+    case retryingOnCPU
+    case formatting
+
+    var title: String {
+        switch self {
+        case .idle:
+            return ""
+        case .preparing:
+            return "Preparing audio"
+        case .converting:
+            return "Converting audio"
+        case .transcribing:
+            return "Transcribing audio"
+        case .transcribingSection(let current, let total):
+            return "Transcribing section \(current) of \(total)"
+        case .retryingOnCPU:
+            return "Retrying with reduced memory"
+        case .formatting:
+            return "Formatting transcript"
+        }
+    }
 }
 
 struct TranscriptionResult {
@@ -594,6 +703,33 @@ enum OutputFormat: String, CaseIterable, Codable {
 }
 
 extension TranscriptionResult {
+    static func merging(
+        _ sections: [(result: TranscriptionResult, offset: TimeInterval)]
+    ) -> TranscriptionResult {
+        let text = sections
+            .map(\.result.text)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        let words = sections.flatMap { section in
+            section.result.words.map { word in
+                TimedWord(
+                    w: word.w,
+                    start: word.start + section.offset,
+                    end: word.end + section.offset,
+                    conf: word.conf
+                )
+            }
+        }
+
+        return TranscriptionResult(
+            text: text,
+            words: words,
+            frameSec: sections.first?.result.frameSec ?? 0.08
+        )
+    }
+
     func formatted(as format: OutputFormat, grouping: Double = 0.5) -> String {
         switch format {
         case .markdown, .rtf:

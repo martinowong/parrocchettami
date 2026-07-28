@@ -2,6 +2,36 @@ import XCTest
 @testable import Parrocchettami
 
 final class TranscriptionResultTests: XCTestCase {
+    func testMergingSectionsOffsetsWordsAndPreservesConfidence() {
+        let first = TranscriptionResult(
+            text: "Hello there.",
+            words: [
+                TimedWord(w: "Hello", start: 0.1, end: 0.4, conf: 0.9),
+                TimedWord(w: "there.", start: 0.5, end: 0.9, conf: 0.8),
+            ],
+            frameSec: 0.08
+        )
+        let second = TranscriptionResult(
+            text: "General Kenobi.",
+            words: [
+                TimedWord(w: "General", start: 0.2, end: 0.6, conf: 0.7),
+                TimedWord(w: "Kenobi.", start: 0.7, end: 1.0, conf: 0.6),
+            ],
+            frameSec: 0.08
+        )
+
+        let merged = TranscriptionResult.merging([
+            (first, 0),
+            (second, 240),
+        ])
+
+        XCTAssertEqual(merged.text, "Hello there. General Kenobi.")
+        XCTAssertEqual(merged.words.count, 4)
+        XCTAssertEqual(merged.words[2].start, 240.2, accuracy: 0.001)
+        XCTAssertEqual(merged.words[3].end, 241, accuracy: 0.001)
+        XCTAssertEqual(merged.words[2].conf, 0.7, accuracy: 0.001)
+    }
+
     func testMarkdownFormattingReturnsFullText() {
         let result = TranscriptionResult(
             text: "Hello from Parrocchettami.",
