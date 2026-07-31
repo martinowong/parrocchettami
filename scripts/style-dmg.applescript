@@ -10,8 +10,8 @@ on run argv
         set targetWindow to container window of targetDisk
         set current view of targetWindow to icon view
         set toolbar visible of targetWindow to false
-        set statusbar visible of targetWindow to false
-        set pathbar visible of targetWindow to false
+        -- Do not change the path or status bars here. Finder can persist those
+        -- settings globally, which would alter the user's regular Finder windows.
         set bounds of targetWindow to {120, 120, 780, 612}
 
         set viewOptions to icon view options of targetWindow
