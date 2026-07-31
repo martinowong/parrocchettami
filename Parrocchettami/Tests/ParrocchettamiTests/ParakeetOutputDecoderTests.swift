@@ -89,6 +89,20 @@ final class ParakeetOutputDecoderTests: XCTestCase {
         XCTAssertEqual(decoded.result.frameSec, 0.08)
     }
 
+    func testRecoversTextWhenTokenMetadataContainsNonStandardNumber() throws {
+        let raw = """
+        ggml_metal_library_init: using embedded metal library
+        {"text":"Pagarne gli svantaggi sono le persone.","frame_sec":0.08,"words":[{"id":7883,"t":296.88,"conf":nan}]}
+        """
+
+        let decoded = try ParakeetOutputDecoder.decode(
+            ProcessOutput(terminationStatus: 0, data: Data(raw.utf8))
+        )
+
+        XCTAssertEqual(decoded.result.text, "Pagarne gli svantaggi sono le persone.")
+        XCTAssertTrue(decoded.result.words.isEmpty)
+    }
+
     func testFallsBackToPlainOutputWhenJSONIsAbsent() throws {
         let decoded = try ParakeetOutputDecoder.decode(
             ProcessOutput(terminationStatus: 0, data: Data("plain transcript".utf8))

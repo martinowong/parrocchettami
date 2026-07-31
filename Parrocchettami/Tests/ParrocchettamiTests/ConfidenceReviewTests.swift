@@ -23,4 +23,19 @@ final class ConfidenceReviewTests: XCTestCase {
         XCTAssertEqual(ranges.map { String(text[$0]) }, ["hello", "world"])
         XCTAssertEqual(ranges.first?.lowerBound, text.index(text.startIndex, offsetBy: 6))
     }
+
+    func testIssuesKeepWordConfidenceAlongsideMatchedRange() {
+        let text = "clear uncertain"
+        let words = [
+            TimedWord(w: "clear", start: 0, end: 0.2, conf: 0.98),
+            TimedWord(w: "uncertain", start: 0.3, end: 0.8, conf: 0.574)
+        ]
+
+        let issues = ConfidenceReview.issues(in: text, words: words)
+
+        XCTAssertEqual(issues.count, 1)
+        XCTAssertEqual(String(text[issues[0].range]), "uncertain")
+        XCTAssertEqual(issues[0].word.w, "uncertain")
+        XCTAssertEqual(issues[0].confidenceLabel, "57% confidence")
+    }
 }

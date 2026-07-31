@@ -1,6 +1,15 @@
 import Foundation
 import SwiftUI
 
+struct ConfidenceIssue {
+    let word: TimedWord
+    let range: Range<String.Index>
+
+    var confidenceLabel: String {
+        "\(Int((word.conf * 100).rounded()))% confidence"
+    }
+}
+
 enum ConfidenceReview {
     static let defaultThreshold = 0.72
 
@@ -16,7 +25,15 @@ enum ConfidenceReview {
         words: [TimedWord],
         threshold: Double = defaultThreshold
     ) -> [Range<String.Index>] {
-        var ranges: [Range<String.Index>] = []
+        issues(in: text, words: words, threshold: threshold).map(\.range)
+    }
+
+    static func issues(
+        in text: String,
+        words: [TimedWord],
+        threshold: Double = defaultThreshold
+    ) -> [ConfidenceIssue] {
+        var issues: [ConfidenceIssue] = []
         var searchStart = text.startIndex
 
         for word in words {
@@ -31,12 +48,12 @@ enum ConfidenceReview {
             ) else { continue }
 
             if word.conf < threshold {
-                ranges.append(range)
+                issues.append(ConfidenceIssue(word: word, range: range))
             }
             searchStart = range.upperBound
         }
 
-        return ranges
+        return issues
     }
 
     static func highlightedText(
@@ -52,9 +69,11 @@ enum ConfidenceReview {
     static func applyHighlights(
         to attributed: inout AttributedString,
         words: [TimedWord],
-        threshold: Double = defaultThreshold
+        threshold: Double = defaultThreshold,
+        currentIssueIndex: Int? = nil
     ) {
         var searchStart = attributed.startIndex
+        var issueIndex = 0
 
         for word in words {
             let token = word.w.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -65,8 +84,11 @@ enum ConfidenceReview {
                   ) else { continue }
 
             if word.conf < threshold {
-                attributed[range].backgroundColor = Color.orange.opacity(0.24)
+                attributed[range].backgroundColor = Color.orange.opacity(
+                    issueIndex == currentIssueIndex ? 0.48 : 0.22
+                )
                 attributed[range].foregroundColor = .primary
+                issueIndex += 1
             }
             searchStart = range.upperBound
         }

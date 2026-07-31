@@ -29,7 +29,7 @@ enum TutorialStep: Int, CaseIterable, Identifiable {
         case .processing:
             "The real progress card shows what Parrocchettami is doing while everything stays on your Mac."
         case .review:
-            "Tap the warning control to reveal words the model was less sure about. They appear in orange in the transcript."
+            "This review control reveals words the model was less sure about. They appear in orange so you can check them quickly."
         case .finish:
             "Choose a format, then export the finished transcript from this button. Your copy also stays in History."
         }
@@ -139,9 +139,8 @@ private enum TutorialSound {
 
         if let sound = NSSound(named: name) {
             sound.stop()
+            sound.volume = 0.32
             sound.play()
-        } else {
-            NSSound.beep()
         }
     }
 }
@@ -230,9 +229,9 @@ struct TutorialView: View {
 
                 VStack(spacing: 9) {
                     Text(step.title)
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .font(.largeTitle.bold())
                     Text(step.message)
-                        .font(.system(size: 16))
+                        .font(.body)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 530)
@@ -243,7 +242,7 @@ struct TutorialView: View {
                     Label("25 languages", systemImage: "globe")
                     Label("Editable", systemImage: "text.badge.checkmark")
                 }
-                .font(.system(size: 12, weight: .medium))
+                .font(.caption.weight(.medium))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 .background(.quaternary.opacity(0.7), in: Capsule())
@@ -281,6 +280,11 @@ struct TutorialView: View {
                     .position(coachmarkPosition(for: spotlight))
                     .id(step)
                     .transition(coachmarkTransition)
+            } else {
+                coachmark
+                    .position(x: canvasSize.width / 2, y: canvasSize.height / 2)
+                    .id(step)
+                    .transition(coachmarkTransition)
             }
 
             progressIndicator
@@ -313,13 +317,7 @@ struct TutorialView: View {
 
     private func targetGlow(around frame: CGRect) -> some View {
         RoundedRectangle(cornerRadius: targetCornerRadius, style: .continuous)
-            .stroke(
-                AngularGradient(
-                    colors: [Color.accentColor, Color.purple.opacity(0.8), Color.orange.opacity(0.72), Color.accentColor],
-                    center: .center
-                ),
-                lineWidth: 3
-            )
+            .stroke(Color.accentColor, lineWidth: 3)
             .frame(width: frame.width, height: frame.height)
             .position(x: frame.midX, y: frame.midY)
             .opacity(reduceMotion ? 0.82 : (pulse ? 1 : 0.58))
@@ -349,10 +347,10 @@ struct TutorialView: View {
 
             VStack(alignment: .leading, spacing: 9) {
                 Text(step.title)
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .font(.headline)
 
                 Text(step.message)
-                    .font(.system(size: 13))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -375,7 +373,7 @@ struct TutorialView: View {
             }
         }
         .padding(17)
-        .frame(width: 410)
+        .frame(width: coachmarkWidth)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -396,7 +394,7 @@ struct TutorialView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color.black.opacity(0.34), in: Capsule())
-        .accessibilityLabel("Tutorial step \(step.rawValue) of 4")
+        .accessibilityLabel("Tutorial step \(step.rawValue) of 4, \(step.title)")
     }
 
     private var coachmarkTransition: AnyTransition {
@@ -406,27 +404,25 @@ struct TutorialView: View {
     }
 
     private func coachmarkPosition(for frame: CGRect) -> CGPoint {
-        let cardWidth: CGFloat = 410
-        let cardHeight: CGFloat = 190
+        let cardWidth = coachmarkWidth
+        let cardHeight: CGFloat = 230
         let margin: CGFloat = 22
 
         let proposed: CGPoint
         switch step {
         case .input:
-            proposed = CGPoint(
-                x: frame.maxX + cardWidth / 2 + 18,
-                y: frame.midY
-            )
+            if frame.maxX + cardWidth + 18 + margin <= canvasSize.width {
+                proposed = CGPoint(
+                    x: frame.maxX + cardWidth / 2 + 18,
+                    y: frame.midY
+                )
+            } else {
+                proposed = verticalCoachmarkPosition(for: frame, cardHeight: cardHeight, margin: margin)
+            }
         case .processing:
-            proposed = CGPoint(
-                x: frame.midX,
-                y: frame.maxY + cardHeight / 2 + 22
-            )
+            proposed = verticalCoachmarkPosition(for: frame, cardHeight: cardHeight, margin: margin)
         case .review, .finish:
-            proposed = CGPoint(
-                x: frame.midX,
-                y: frame.maxY + cardHeight / 2 + 26
-            )
+            proposed = verticalCoachmarkPosition(for: frame, cardHeight: cardHeight, margin: margin)
         case .splash:
             proposed = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
         }
@@ -435,6 +431,25 @@ struct TutorialView: View {
             x: min(max(proposed.x, cardWidth / 2 + margin), canvasSize.width - cardWidth / 2 - margin),
             y: min(max(proposed.y, cardHeight / 2 + margin), canvasSize.height - cardHeight / 2 - margin)
         )
+    }
+
+    private var coachmarkWidth: CGFloat {
+        if step == .input {
+            return min(300, max(280, canvasSize.width - 44))
+        }
+        return min(410, max(300, canvasSize.width - 44))
+    }
+
+    private func verticalCoachmarkPosition(
+        for frame: CGRect,
+        cardHeight: CGFloat,
+        margin: CGFloat
+    ) -> CGPoint {
+        let belowY = frame.maxY + cardHeight / 2 + 22
+        if belowY + cardHeight / 2 + margin <= canvasSize.height {
+            return CGPoint(x: frame.midX, y: belowY)
+        }
+        return CGPoint(x: frame.midX, y: frame.minY - cardHeight / 2 - 22)
     }
 
     private func animateSplashIn() {
@@ -468,7 +483,6 @@ struct TutorialView: View {
 
     private func goBack() {
         guard let previous = TutorialStep(rawValue: step.rawValue - 1) else { return }
-        TutorialSound.move.play()
         withAnimation(stepAnimation) {
             step = previous
         }
@@ -479,7 +493,6 @@ struct TutorialView: View {
     }
 
     private func skip() {
-        TutorialSound.move.play()
         onSkip()
     }
 }

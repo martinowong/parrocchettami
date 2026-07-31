@@ -2,6 +2,34 @@ import XCTest
 @testable import Parrocchettami
 
 final class HistoryEntryTests: XCTestCase {
+    func testSelectionRouterChoosesNextPeerAfterRemovingSelectedEntry() {
+        let first = makeHistoryEntry(id: "11111111-1111-1111-1111-111111111111")
+        let selected = makeHistoryEntry(id: "22222222-2222-2222-2222-222222222222")
+        let next = makeHistoryEntry(id: "33333333-3333-3333-3333-333333333333")
+
+        XCTAssertEqual(
+            HistorySelectionRouter.destination(afterRemoving: selected, from: [first, selected, next]),
+            .entry(next.id)
+        )
+    }
+
+    func testSelectionRouterFallsBackAcrossSectionsThenToNewTranscription() {
+        let selected = makeHistoryEntry(
+            id: "11111111-1111-1111-1111-111111111111",
+            isArchived: true
+        )
+        let active = makeHistoryEntry(id: "22222222-2222-2222-2222-222222222222")
+
+        XCTAssertEqual(
+            HistorySelectionRouter.destination(afterRemoving: selected, from: [selected, active]),
+            .entry(active.id)
+        )
+        XCTAssertEqual(
+            HistorySelectionRouter.destination(afterRemoving: selected, from: [selected]),
+            .newTranscription
+        )
+    }
+
     func testHistoryEntryCodableRoundTrip() throws {
         let entry = HistoryEntry(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
@@ -28,6 +56,19 @@ final class HistoryEntryTests: XCTestCase {
         XCTAssertEqual(decoded.languageName, "Auto-detect")
         XCTAssertEqual(decoded.outputFormat, .markdown)
         XCTAssertEqual(decoded.grouping, 0.5)
+    }
+
+    private func makeHistoryEntry(id: String, isArchived: Bool = false) -> HistoryEntry {
+        HistoryEntry(
+            id: UUID(uuidString: id)!,
+            fileName: "Example",
+            text: "Example",
+            words: [],
+            frameSec: 0.08,
+            date: Date(timeIntervalSince1970: 0),
+            audioDuration: nil,
+            isArchived: isArchived
+        )
     }
 
     func testHistoryEntryDecodesMissingArchiveFlagAsActive() throws {

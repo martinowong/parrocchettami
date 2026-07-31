@@ -6,6 +6,8 @@ enum RichTextAction: Equatable {
     case italic
     case underline
     case resetFormatting
+    case undo
+    case replaceAll(String)
 }
 
 struct RichTextEditor: NSViewRepresentable {
@@ -14,10 +16,15 @@ struct RichTextEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var action: RichTextAction?
     @Binding var selectedRange: NSRange
+    @Binding var canUndo: Bool
     let isEditable: Bool
     let searchText: String
+    let currentSearchMatchIndex: Int?
     let allowsRichText: Bool
     let initialRTFData: Data?
+    let showsConfidenceReview: Bool
+    let currentConfidenceIssueIndex: Int?
+    let confidenceWords: [TimedWord]
     let onFormattingChange: () -> Void
     let onRichTextChange: (Data) -> Void
 
@@ -50,7 +57,7 @@ struct RichTextEditor: NSViewRepresentable {
             textView.string = text
         }
         context.coordinator.configureParagraphStyle(for: textView)
-        context.coordinator.updateSearchHighlights(in: textView)
+        context.coordinator.updateTemporaryHighlights(in: textView)
         return textView
     }
 
@@ -63,6 +70,7 @@ struct RichTextEditor: NSViewRepresentable {
             context.coordinator.isUpdatingFromSwiftUI = true
             textView.string = text
             context.coordinator.applyDefaultAttributes(to: textView)
+            context.coordinator.noteTextReplacement()
             context.coordinator.isUpdatingFromSwiftUI = false
         }
         if selectedRange.location != NSNotFound,
@@ -83,7 +91,12 @@ struct RichTextEditor: NSViewRepresentable {
             context.coordinator.handledAction = nil
         }
 
-        context.coordinator.updateSearchHighlights(in: textView)
+        context.coordinator.updateTemporaryHighlights(in: textView)
+        context.coordinator.publishUndoAvailability(from: textView)
+    }
+
+    static func dismantleNSView(_ textView: NSTextView, coordinator: Coordinator) {
+        coordinator.flushRichTextPublication(from: textView)
     }
 
     func sizeThatFits(
@@ -118,6 +131,13 @@ struct RichTextEditor: NSViewRepresentable {
         var isUpdatingFromSwiftUI = false
         var handledAction: RichTextAction?
         private var lastSelectedRange = NSRange(location: NSNotFound, length: 0)
+        private var textRevision = 0
+        private var lastHighlightedRevision = -1
+        private var lastSearchText = ""
+        private var lastSearchMatchIndex: Int?
+        private var lastShowsConfidenceReview = false
+        private var lastConfidenceIssueIndex: Int?
+        private var richTextPublishWorkItem: DispatchWorkItem?
 
         init(_ parent: RichTextEditor) {
             self.parent = parent
@@ -126,10 +146,13 @@ struct RichTextEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard !isUpdatingFromSwiftUI,
                   let textView = notification.object as? NSTextView else { return }
+            textRevision += 1
             parent.text = textView.string
             if parent.allowsRichText {
-                publishRichText(from: textView)
+                scheduleRichTextPublication(from: textView)
             }
+            publishUndoAvailability(from: textView)
+            updateTemporaryHighlights(in: textView)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -151,7 +174,22 @@ struct RichTextEditor: NSViewRepresentable {
             paragraphStyle.paragraphSpacing = 0
             textView.defaultParagraphStyle = paragraphStyle
             textView.typingAttributes = defaultAttributes(paragraphStyle: paragraphStyle)
-            applyDefaultAttributes(to: textView)
+            if parent.allowsRichText {
+                let range = NSRange(location: 0, length: textView.string.utf16.count)
+                if range.length > 0 {
+                    textView.textStorage?.addAttribute(
+                        .paragraphStyle,
+                        value: paragraphStyle,
+                        range: range
+                    )
+                }
+            } else {
+                applyDefaultAttributes(to: textView)
+            }
+        }
+
+        func noteTextReplacement() {
+            textRevision += 1
         }
 
         func applyDefaultAttributes(to textView: NSTextView) {
@@ -162,17 +200,37 @@ struct RichTextEditor: NSViewRepresentable {
         }
 
         func apply(_ action: RichTextAction, to textView: NSTextView) {
+            if action == .undo {
+                textView.undoManager?.undo()
+                publishUndoAvailability(from: textView)
+                return
+            }
+
+            if case let .replaceAll(replacement) = action {
+                replaceAllText(in: textView, with: replacement)
+                return
+            }
+
             if action == .resetFormatting {
                 applyDefaultAttributes(to: textView)
+                scheduleRichTextPublication(from: textView)
                 return
             }
 
             let currentRange = textView.selectedRange()
+            if !parent.allowsRichText {
+                guard currentRange.location != NSNotFound,
+                      NSMaxRange(currentRange) <= textView.string.utf16.count else { return }
+                applyMarkdown(action, in: textView, selection: currentRange)
+                return
+            }
+
             let selectedRange = currentRange.length > 0 ? currentRange : lastSelectedRange
             guard selectedRange.length > 0,
                   selectedRange.location != NSNotFound,
-                  let storage = textView.textStorage,
-                  NSMaxRange(selectedRange) <= storage.length else { return }
+                  NSMaxRange(selectedRange) <= textView.string.utf16.count else { return }
+
+            guard let storage = textView.textStorage else { return }
 
             switch action {
             case .bold:
@@ -188,11 +246,15 @@ struct RichTextEditor: NSViewRepresentable {
                 }
             case .resetFormatting:
                 break
+            case .undo:
+                break
+            case .replaceAll(_):
+                break
             }
 
             if action != .resetFormatting {
                 parent.onFormattingChange()
-                publishRichText(from: textView)
+                scheduleRichTextPublication(from: textView)
             }
             DispatchQueue.main.async {
                 textView.window?.makeFirstResponder(textView)
@@ -200,10 +262,73 @@ struct RichTextEditor: NSViewRepresentable {
             }
         }
 
-        func publishRichText(from textView: NSTextView) {
+        func scheduleRichTextPublication(from textView: NSTextView) {
+            richTextPublishWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                self.publishRichText(from: textView)
+            }
+            richTextPublishWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: item)
+        }
+
+        func flushRichTextPublication(from textView: NSTextView) {
+            guard parent.allowsRichText else { return }
+            richTextPublishWorkItem?.cancel()
+            richTextPublishWorkItem = nil
+            publishRichText(from: textView)
+        }
+
+        private func publishRichText(from textView: NSTextView) {
             let range = NSRange(location: 0, length: textView.string.utf16.count)
             guard let data = textView.rtf(from: range) else { return }
             parent.onRichTextChange(data)
+        }
+
+        private func applyMarkdown(
+            _ action: RichTextAction,
+            in textView: NSTextView,
+            selection: NSRange
+        ) {
+            let style: MarkdownStyle
+            switch action {
+            case .bold:
+                style = .bold
+            case .italic:
+                style = .italic
+            case .underline, .resetFormatting, .undo, .replaceAll(_):
+                return
+            }
+
+            guard let result = MarkdownFormatting.toggling(
+                style,
+                in: textView.string,
+                selection: selection
+            ) else { return }
+
+            let original = textView.string as NSString
+            let replacementRange = NSRange(location: 0, length: original.length)
+            textView.insertText(result.text, replacementRange: replacementRange)
+            textView.setSelectedRange(result.selection)
+            parent.onFormattingChange()
+            DispatchQueue.main.async {
+                textView.window?.makeFirstResponder(textView)
+            }
+        }
+
+        private func replaceAllText(in textView: NSTextView, with replacement: String) {
+            let range = NSRange(location: 0, length: textView.string.utf16.count)
+            textView.insertText(replacement, replacementRange: range)
+            if parent.allowsRichText {
+                applyDefaultAttributes(to: textView)
+            }
+            textView.setSelectedRange(
+                NSRange(location: replacement.utf16.count, length: 0)
+            )
+            publishUndoAvailability(from: textView)
+            DispatchQueue.main.async {
+                textView.window?.makeFirstResponder(textView)
+            }
         }
 
         private func toggleTrait(
@@ -238,18 +363,77 @@ struct RichTextEditor: NSViewRepresentable {
             }
         }
 
-        func updateSearchHighlights(in textView: NSTextView) {
-            guard let storage = textView.textStorage else { return }
-            let fullRange = NSRange(location: 0, length: storage.length)
-            storage.removeAttribute(.backgroundColor, range: fullRange)
+        func updateTemporaryHighlights(in textView: NSTextView) {
+            guard lastHighlightedRevision != textRevision
+                    || lastSearchText != parent.searchText
+                    || lastSearchMatchIndex != parent.currentSearchMatchIndex
+                    || lastShowsConfidenceReview != parent.showsConfidenceReview
+                    || lastConfidenceIssueIndex != parent.currentConfidenceIssueIndex,
+                  let layoutManager = textView.layoutManager else { return }
 
-            for range in TranscriptSearch.matchRanges(in: textView.string, query: parent.searchText) {
-                storage.addAttribute(
+            lastHighlightedRevision = textRevision
+            lastSearchText = parent.searchText
+            lastSearchMatchIndex = parent.currentSearchMatchIndex
+            lastShowsConfidenceReview = parent.showsConfidenceReview
+            lastConfidenceIssueIndex = parent.currentConfidenceIssueIndex
+
+            let fullRange = NSRange(location: 0, length: textView.string.utf16.count)
+            layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
+
+            if parent.showsConfidenceReview {
+                let ranges = ConfidenceReview.ranges(
+                    in: textView.string,
+                    words: parent.confidenceWords
+                )
+                for (index, range) in ranges.enumerated() {
+                    layoutManager.addTemporaryAttribute(
+                        .backgroundColor,
+                        value: NSColor.systemOrange.withAlphaComponent(
+                            index == parent.currentConfidenceIssueIndex ? 0.48 : 0.22
+                        ),
+                        forCharacterRange: NSRange(range, in: textView.string)
+                    )
+                }
+                if let currentConfidenceIssueIndex = parent.currentConfidenceIssueIndex,
+                   ranges.indices.contains(currentConfidenceIssueIndex) {
+                    textView.scrollRangeToVisible(
+                        NSRange(ranges[currentConfidenceIssueIndex], in: textView.string)
+                    )
+                }
+            }
+
+            let searchRanges = TranscriptSearch.matchRanges(
+                in: textView.string,
+                query: parent.searchText
+            )
+            for (index, range) in searchRanges.enumerated() {
+                layoutManager.addTemporaryAttribute(
                     .backgroundColor,
-                    value: NSColor.controlAccentColor.withAlphaComponent(0.22),
-                    range: NSRange(range, in: textView.string)
+                    value: NSColor.controlAccentColor.withAlphaComponent(
+                        index == parent.currentSearchMatchIndex ? 0.42 : 0.20
+                    ),
+                    forCharacterRange: NSRange(range, in: textView.string)
                 )
             }
+            if let currentSearchMatchIndex = parent.currentSearchMatchIndex,
+               searchRanges.indices.contains(currentSearchMatchIndex) {
+                textView.scrollRangeToVisible(
+                    NSRange(searchRanges[currentSearchMatchIndex], in: textView.string)
+                )
+            }
+        }
+
+        func publishUndoAvailability(from textView: NSTextView) {
+            let newValue = textView.undoManager?.canUndo ?? false
+            guard parent.canUndo != newValue else { return }
+            DispatchQueue.main.async {
+                self.parent.canUndo = newValue
+            }
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            flushRichTextPublication(from: textView)
         }
 
         private func defaultAttributes(paragraphStyle: NSParagraphStyle) -> [NSAttributedString.Key: Any] {

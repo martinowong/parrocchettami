@@ -6,22 +6,43 @@ struct StatusBadge: View {
     let isReady: Bool
     let isWorking: Bool
     let hasError: Bool
+    var recordingState: RecordingStatus = .idle
+
+    enum RecordingStatus: Equatable {
+        case idle
+        case recording
+        case paused
+        case finishing
+    }
 
     private var label: String {
         if hasError { return "Setup required" }
+        switch recordingState {
+        case .recording: return "Recording"
+        case .paused: return "Recording paused"
+        case .finishing: return "Finishing recording"
+        case .idle: break
+        }
         if isWorking { return "Working" }
         return isReady ? "Ready" : "Loading"
     }
 
     private var color: Color {
         if hasError { return .orange }
+        if recordingState == .paused { return .orange }
+        if recordingState == .recording { return .red }
+        if recordingState == .finishing { return .accentColor }
         if isWorking { return .accentColor }
         return isReady ? .green : .secondary
     }
 
+    private var showsProgress: Bool {
+        isWorking || recordingState == .finishing
+    }
+
     var body: some View {
         HStack(spacing: 7) {
-            if isWorking {
+            if showsProgress {
                 ProgressView()
                     .controlSize(.small)
             } else {
@@ -94,7 +115,7 @@ struct ModelSetupView: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text("Download the speech model")
                     .font(.headline)
-                Text("Parrocchettami needs a 742 MB speech model once. After setup, transcription works entirely offline.")
+                Text("Parrocchettami needs an approximately 707 MB speech model once. After setup, transcription works entirely offline.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
@@ -142,49 +163,139 @@ struct TranscriptionProgressView: View {
     let fileName: String
     let audioDuration: TimeInterval?
     let phase: TranscriptionPhase
+    var progress: Double? = nil
     var onCancel: (() -> Void)?
+
+    @State private var startedAt = Date()
+    @State private var isStopping = false
 
     private var durationText: String {
         guard let dur = audioDuration else { return "" }
-        let m = Int(dur) / 60
-        let s = Int(dur) % 60
-        return m > 0 ? "\(m)m \(s)s" : "\(s)s"
+        return Self.compactDuration(dur)
+    }
+
+    private var percentageText: String {
+        guard let progress else { return "" }
+        return "\(Int((progress * 100).rounded()))%"
+    }
+
+    private var progressDetail: String? {
+        switch phase {
+        case .transcribingSection(let current, let total):
+            return "Section \(current) of \(total) · \(percentageText) complete"
+        case .transcribing where progress != nil:
+            return "\(percentageText) complete"
+        default:
+            return nil
+        }
     }
 
     var body: some View {
-        HStack(spacing: 14) {
-            ProgressView()
-                .controlSize(.small)
-                .accessibilityLabel("Transcription in progress")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(phase.title)
-                    .font(.callout.weight(.semibold))
-                HStack(spacing: 6) {
-                    Text(fileName.isEmpty ? "Preparing your recording" : fileName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if !durationText.isEmpty {
-                        Text("·")
-                            .foregroundStyle(.tertiary)
-                        Text(durationText)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.12))
+                    Image(systemName: "waveform")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .frame(width: 34, height: 34)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(phase.title)
+                        .font(.callout.weight(.semibold))
+                    HStack(spacing: 6) {
+                        Text(fileName.isEmpty ? "Preparing your recording" : fileName)
                             .font(.caption)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if !durationText.isEmpty {
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+                            Text(durationText)
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                 }
+                Spacer()
+                if let onCancel {
+                    Button(isStopping ? "Stopping…" : "Cancel") {
+                        guard !isStopping else { return }
+                        isStopping = true
+                        onCancel()
+                    }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .font(.caption)
+                        .disabled(isStopping)
+                        .accessibilityHint("Stops the current transcription.")
+                }
             }
-            Spacer()
-            if let onCancel {
-                Button("Cancel", action: onCancel)
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-                    .accessibilityHint("Stops the current transcription.")
+
+            if let progress {
+                LiveProgressTrack(progress: progress)
+                    .frame(height: 7)
+                    .accessibilityLabel("Transcription progress")
+                    .accessibilityValue("\(Int((progress * 100).rounded())) percent")
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .accessibilityLabel(phase.title)
+                    .accessibilityValue("In progress")
+            }
+
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                HStack(spacing: 8) {
+                    if let progressDetail {
+                        Text(progressDetail)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Text("Elapsed \(Self.compactDuration(context.date.timeIntervalSince(startedAt)))")
+                        .monospacedDigit()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(16)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.secondary.opacity(0.14)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(phase.title), \(fileName.isEmpty ? "preparing your recording" : fileName)")
+    }
+
+    private static func compactDuration(_ duration: TimeInterval) -> String {
+        let seconds = max(0, Int(duration))
+        let minutes = seconds / 60
+        let remainder = seconds % 60
+        return minutes > 0 ? "\(minutes)m \(remainder)s" : "\(remainder)s"
+    }
+}
+
+private struct LiveProgressTrack: View {
+    let progress: Double
+
+    private var normalizedProgress: Double {
+        min(max(progress, 0), 1)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.secondary.opacity(0.12))
+
+                Capsule(style: .continuous)
+                    .fill(Color.accentColor)
+                    .frame(width: max(width * normalizedProgress, normalizedProgress > 0 ? 7 : 0))
+                    .animation(.easeOut(duration: 0.24), value: normalizedProgress)
+            }
+            .clipShape(Capsule(style: .continuous))
+        }
     }
 }

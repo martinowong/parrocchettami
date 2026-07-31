@@ -150,7 +150,7 @@ class HistoryManager: ObservableObject {
     init(storageURL: URL? = nil, retentionLimit: Int? = nil) {
         self.retentionLimit = retentionLimit
             ?? UserDefaults.standard.object(forKey: "historyRetentionLimit") as? Int
-            ?? 100
+            ?? 0
         if let storageURL {
             self.storageURL = storageURL
         } else {

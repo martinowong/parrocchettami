@@ -7,19 +7,34 @@ struct MicDevice: Identifiable, Hashable {
     let name: String
 }
 
+final class AudioLevelMeter: ObservableObject {
+    @Published var levels: [Float] = Array(repeating: 0.01, count: 30)
+
+    func append(_ level: Float) {
+        levels.removeFirst()
+        levels.append(level)
+    }
+
+    func reset() {
+        levels = Array(repeating: 0.01, count: 30)
+    }
+}
+
 class AudioRecorder: NSObject, ObservableObject {
     @Published var isRecording = false
     @Published var isPaused = false
+    @Published private(set) var isFinishingRecording = false
     @Published var selectedMic: MicDevice?
     @Published var availableMics: [MicDevice] = []
-    @Published var levels: [Float] = Array(repeating: 0.01, count: 30)
     @Published private(set) var lastError: String?
+    let levelMeter = AudioLevelMeter()
 
     private var engine: AVAudioEngine?
     private var outputFile: AVAudioFile?
     private var rawRecordingURL: URL?
     private let recordingErrorLock = NSLock()
     private var didReportRecordingError = false
+    private var meteringFrame = 0
 
     override init() {
         super.init()
@@ -44,6 +59,10 @@ class AudioRecorder: NSObject, ObservableObject {
     }
 
     func startRecording() -> String? {
+        guard !isFinishingRecording else {
+            return "Please wait for the previous recording to finish."
+        }
+
         lastError = nil
         didReportRecordingError = false
 
@@ -55,10 +74,7 @@ class AudioRecorder: NSObject, ObservableObject {
             return "Cannot prepare recording folder: \(error.localizedDescription)"
         }
 
-        let rawURL = dir.appendingPathComponent("recording.caf")
-        let wavURL = dir.appendingPathComponent("recording.wav")
-        try? FileManager.default.removeItem(at: rawURL)
-        try? FileManager.default.removeItem(at: wavURL)
+        let rawURL = dir.appendingPathComponent("recording-\(UUID().uuidString).caf")
 
         let engine = AVAudioEngine()
         let input = engine.inputNode
@@ -95,7 +111,8 @@ class AudioRecorder: NSObject, ObservableObject {
 
             let channelData = buffer.floatChannelData?[0]
             let frameLength = Int(buffer.frameLength)
-            if let data = channelData {
+            self.meteringFrame = (self.meteringFrame + 1) % 6
+            if self.meteringFrame == 0, let data = channelData {
                 var peak: Float = 0
                 for i in 0..<frameLength {
                     let v = abs(data[i])
@@ -104,10 +121,7 @@ class AudioRecorder: NSObject, ObservableObject {
                 let level = min(1.0, max(0.01, peak * 3.0))
 
                 DispatchQueue.main.async {
-                    var new = self.levels
-                    new.removeFirst()
-                    new.append(level)
-                    self.levels = new
+                    self.levelMeter.append(level)
                 }
             }
         }
@@ -128,21 +142,24 @@ class AudioRecorder: NSObject, ObservableObject {
     }
 
     func stopRecording(completion: @escaping (URL?, String?) -> Void) {
+        guard isRecording, !isFinishingRecording else { return }
+        isFinishingRecording = true
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
         outputFile = nil
         isRecording = false
         isPaused = false
-        levels = Array(repeating: 0.01, count: 30)
+        levelMeter.reset()
 
         guard let rawURL = rawRecordingURL else {
             completion(nil, "No recording was available to convert.")
+            isFinishingRecording = false
             return
         }
 
         rawRecordingURL = nil
-        let wavURL = rawURL.deletingLastPathComponent().appendingPathComponent("recording.wav")
+        let wavURL = rawURL.deletingPathExtension().appendingPathExtension("wav")
 
         Task(priority: .userInitiated) {
             do {
@@ -152,24 +169,29 @@ class AudioRecorder: NSObject, ObservableObject {
                     allowSystemOpusDecoderFallback: false
                 )
                 try? FileManager.default.removeItem(at: rawURL)
-                await MainActor.run { completion(wavURL, nil) }
+                await MainActor.run {
+                    completion(wavURL, nil)
+                    self.isFinishingRecording = false
+                }
             } catch {
                 let message = "Recording conversion failed: \(error.localizedDescription)"
                 await MainActor.run {
                     completion(nil, message)
+                    self.isFinishingRecording = false
                 }
             }
         }
     }
 
     func discardRecording() {
+        guard !isFinishingRecording else { return }
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
         outputFile = nil
         isRecording = false
         isPaused = false
-        levels = Array(repeating: 0.01, count: 30)
+        levelMeter.reset()
 
         if let rawRecordingURL {
             try? FileManager.default.removeItem(at: rawRecordingURL)

@@ -141,8 +141,12 @@ struct ParrocchettamiCommands: Commands {
     }
 
     var body: some Commands {
-        CommandGroup(after: .newItem) {
-            Divider()
+        CommandGroup(replacing: .newItem) {
+            Button("New Transcription") {
+                closeFile?()
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(isTranscribing ?? false || isRecording ?? false)
 
             Button("Open Audio…") {
                 openFile?()
@@ -162,11 +166,6 @@ struct ParrocchettamiCommands: Commands {
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(!(isRecording ?? false))
 
-            Button("Close") {
-                closeFile?()
-            }
-            .keyboardShortcut("w", modifiers: .command)
-            .disabled(!(hasFile ?? false) && !(hasResult ?? false))
         }
 
         CommandGroup(after: .textEditing) {
@@ -207,12 +206,6 @@ struct ParrocchettamiCommands: Commands {
         CommandGroup(replacing: .help) {
             Button("Show Tutorial") {
                 showTutorial?()
-            }
-
-            Divider()
-
-            Button("Parrocchettami Help") {
-                NSApp.sendAction(#selector(NSApplication.showHelp(_:)), to: nil, from: nil)
             }
         }
     }

@@ -5,6 +5,7 @@ struct ParrocchettamiApp: App {
     @StateObject private var transcriber = Transcriber()
     @StateObject private var appUpdater = AppUpdater()
     @StateObject private var interfaceZoom = InterfaceZoomController()
+    @StateObject private var history = HistoryManager()
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
@@ -16,6 +17,7 @@ struct ParrocchettamiApp: App {
                 .environmentObject(transcriber)
                 .environmentObject(appUpdater)
                 .environmentObject(interfaceZoom)
+                .environmentObject(history)
                 .frame(minWidth: 860, minHeight: 580)
                 .onAppear { Task { await transcriber.locateCLI() } }
         }
@@ -34,6 +36,8 @@ struct ParrocchettamiApp: App {
 
         Settings {
             SettingsView()
+                .environmentObject(appUpdater)
+                .environmentObject(history)
         }
     }
 }

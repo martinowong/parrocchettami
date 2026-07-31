@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct InputWorkspace: View {
     @Environment(\.interfaceZoom) private var interfaceZoom
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ObservedObject var recorder: AudioRecorder
 
@@ -14,6 +15,7 @@ struct InputWorkspace: View {
     let onStopRecording: () -> Void
     let onDiscardRecording: () -> Void
     let onDropFile: (URL) -> Void
+    let onDropError: (String) -> Void
 
     @State private var isDropTargeted = false
 
@@ -55,8 +57,7 @@ struct InputWorkspace: View {
         .buttonStyle(SourceActionButtonStyle(tint: .blue, isEmphasized: isDropTargeted))
         .frame(maxWidth: .infinity, minHeight: 300 * interfaceZoom)
         .keyboardShortcut("o", modifiers: .command)
-        .focusEffectDisabled()
-        .disabled(recorder.isRecording || !isReady || isTranscribing)
+        .disabled(recorder.isRecording || recorder.isFinishingRecording || !isReady || isTranscribing)
         .help("Choose audio to transcribe (⌘O)")
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers)
@@ -69,7 +70,9 @@ struct InputWorkspace: View {
 
     private var recordingAction: some View {
         Group {
-            if recorder.isRecording {
+            if recorder.isFinishingRecording {
+                finishingRecordingCard
+            } else if recorder.isRecording {
                 recordingCard
             } else {
                 idleRecordingAction
@@ -79,34 +82,35 @@ struct InputWorkspace: View {
     }
 
     private var idleRecordingAction: some View {
-        ZStack(alignment: .bottom) {
-            Button(action: onToggleRecording) {
-                SourceActionTile(tint: .green,
-                                 symbol: "mic.fill",
-                                 title: "Record from microphone",
-                                 subtitle: "Capture a new recording") {
-                    Color.clear
-                        .frame(height: 20)
-                }
-            }
-            .buttonStyle(SourceActionButtonStyle(tint: .green, isEmphasized: false))
-            .keyboardShortcut("r", modifiers: .command)
-            .focusEffectDisabled()
-            .disabled(!isReady || isTranscribing)
-            .help("Start recording (⌘R)")
-            .accessibilityHint("Starts recording from the selected microphone.")
-
+        SourceActionTile(
+            tint: .green,
+            symbol: "mic.fill",
+            title: "Record from microphone",
+            subtitle: "Capture a new recording"
+        ) {
             HStack(spacing: 12) {
                 microphonePicker
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Divider()
-                    .frame(height: 20)
-                ShortcutHint("⌘R", tint: .green)
+
+                Button(action: onToggleRecording) {
+                    Label("Record", systemImage: "record.circle")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(!isReady || isTranscribing || recorder.isFinishingRecording)
+                .help("Start recording (⌘R)")
+                .accessibilityHint("Starts recording from the selected microphone.")
             }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 17)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(Color.green.opacity(0.035))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.primary.opacity(0.09), lineWidth: 1)
         }
     }
 
@@ -125,9 +129,9 @@ struct InputWorkspace: View {
                 Image(systemName: "mic.fill")
                     .font(.system(size: 28 * interfaceZoom, weight: .medium))
                     .foregroundStyle(.red)
-                    .symbolEffect(.pulse, isActive: !recorder.isPaused)
+                    .symbolEffect(.pulse, isActive: !recorder.isPaused && !reduceMotion)
 
-                LiveWaveform(levels: recorder.levels)
+                LiveWaveform(meter: recorder.levelMeter)
                     .frame(height: 28)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -156,6 +160,30 @@ struct InputWorkspace: View {
         }
     }
 
+    private var finishingRecordingCard: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.regular)
+
+            VStack(spacing: 4) {
+                Text("Finishing recording")
+                    .font(.headline)
+                Text("Preparing your audio for transcription…")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(16)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Finishing recording. Preparing your audio for transcription.")
+    }
+
     @ViewBuilder
     private var microphonePicker: some View {
         if recorder.availableMics.isEmpty {
@@ -176,14 +204,38 @@ struct InputWorkspace: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard isReady, !isTranscribing, !recorder.isRecording,
+        guard isReady, !isTranscribing, !recorder.isRecording, !recorder.isFinishingRecording,
               let provider = providers.first else { return false }
 
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-            guard let data = item as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+            if let error {
+                DispatchQueue.main.async {
+                    onDropError("The dropped file could not be opened: \(error.localizedDescription)")
+                }
+                return
+            }
+            let droppedURL: URL?
+            if let data = item as? Data {
+                droppedURL = URL(dataRepresentation: data, relativeTo: nil)
+            } else if let url = item as? URL {
+                droppedURL = url
+            } else if let url = item as? NSURL {
+                droppedURL = url as URL
+            } else {
+                droppedURL = nil
+            }
+
+            guard let url = droppedURL else {
+                DispatchQueue.main.async {
+                    onDropError("The dropped item is not a file that Parrocchettami can open.")
+                }
+                return
+            }
             let ext = url.pathExtension.lowercased()
             guard ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aiff", "aac"].contains(ext) else {
+                DispatchQueue.main.async {
+                    onDropError("“\(url.lastPathComponent)” is not a supported audio file.\nSupported formats: WAV, MP3, M4A, FLAC, OGG, OPUS, AIFF, AAC.")
+                }
                 return
             }
             DispatchQueue.main.async {
@@ -331,12 +383,15 @@ private struct RollingTimerView: View {
                 .contentTransition(.numericText())
         }
         .font(.system(.callout, design: .monospaced))
-        .animation(.spring(response: 0.15, dampingFraction: 0.8), value: elapsedTime)
     }
 }
 
 private struct LiveWaveform: View {
-    let levels: [Float]
+    @ObservedObject var meter: AudioLevelMeter
+
+    private var levels: [Float] {
+        meter.levels
+    }
 
     var body: some View {
         HStack(spacing: 2) {
@@ -346,7 +401,6 @@ private struct LiveWaveform: View {
                     .frame(width: 2.5, height: max(3, CGFloat(level) * 36))
             }
         }
-        .animation(.easeOut(duration: 0.06), value: levels)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Input level")
         .accessibilityValue("\(Int(((levels.max() ?? 0) * 100).rounded())) percent")

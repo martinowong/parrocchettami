@@ -5,6 +5,7 @@ class Transcriber: ObservableObject {
     @Published var cliReady = false
     @Published var isTranscribing = false
     @Published var transcriptionPhase: TranscriptionPhase = .idle
+    @Published var transcriptionProgress: Double?
     @Published var transcriptionResult: TranscriptionResult?
     @Published var cliError: String?
     @Published var debugLog: String = ""
@@ -24,6 +25,7 @@ class Transcriber: ObservableObject {
         processRunner.cancel()
         isTranscribing = false
         transcriptionPhase = .idle
+        transcriptionProgress = nil
     }
 
     @MainActor
@@ -104,12 +106,14 @@ class Transcriber: ObservableObject {
         await MainActor.run {
             isTranscribing = true
             transcriptionPhase = .preparing
+            transcriptionProgress = nil
         }
         defer {
             cancelLock.withLock { pendingCancel = false }
             Task { @MainActor in
                 isTranscribing = false
                 transcriptionPhase = .idle
+                transcriptionProgress = nil
             }
         }
 
@@ -190,16 +194,22 @@ class Transcriber: ObservableObject {
             var completedSections: [(result: TranscriptionResult, offset: TimeInterval)] = []
             var sectionLogs: [String] = []
             var cpuFallbackCount = 0
+            let totalSectionDuration = chunks.reduce(0) { $0 + $1.duration }
+            var completedSectionDuration: TimeInterval = 0
 
             for (index, chunk) in chunks.enumerated() {
                 if cancelLock.withLock({ pendingCancel }) {
                     throw TranscriberError.cancelled
                 }
 
+                let progressBeforeSection = chunks.count > 1 && totalSectionDuration > 0
+                    ? completedSectionDuration / totalSectionDuration
+                    : nil
                 await MainActor.run {
                     transcriptionPhase = chunks.count == 1
                         ? .transcribing
                         : .transcribingSection(index + 1, chunks.count)
+                    transcriptionProgress = progressBeforeSection
                 }
 
                 var args = [
@@ -218,6 +228,13 @@ class Transcriber: ObservableObject {
                     arguments: args
                 )
                 completedSections.append((section.result, chunk.startTime))
+                completedSectionDuration += chunk.duration
+                if chunks.count > 1, totalSectionDuration > 0 {
+                    let progress = min(completedSectionDuration / totalSectionDuration, 1)
+                    await MainActor.run {
+                        transcriptionProgress = progress
+                    }
+                }
                 cpuFallbackCount += section.usedCPUFallback ? 1 : 0
                 sectionLogs.append(
                     "Section \(index + 1)/\(chunks.count), offset \(String(format: "%.2f", chunk.startTime))s:\n\(section.debugLog)"
@@ -226,6 +243,7 @@ class Transcriber: ObservableObject {
 
             await MainActor.run {
                 transcriptionPhase = .formatting
+                transcriptionProgress = 1
             }
             let result = TranscriptionResult.merging(completedSections)
             let fallbackNote = cpuFallbackCount == 0
@@ -442,7 +460,7 @@ enum ParakeetOutputDecoder {
 
     private static func extractTextField(from jsonText: String) -> String? {
         guard let keyRange = jsonText.range(of: "\"text\"") else { return nil }
-        var idx = jsonText.index(after: keyRange.upperBound)
+        var idx = keyRange.upperBound
         while idx < jsonText.endIndex, jsonText[idx].isWhitespace { idx = jsonText.index(after: idx) }
         guard idx < jsonText.endIndex, jsonText[idx] == ":" else { return nil }
         idx = jsonText.index(after: idx)
