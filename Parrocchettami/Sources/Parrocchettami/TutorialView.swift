@@ -13,25 +13,25 @@ enum TutorialStep: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .splash: "Meet Parrocchettami"
-        case .input: "Start with an audio file"
-        case .processing: "Follow the transcription"
-        case .review: "Check uncertain words"
-        case .finish: "Export when you’re ready"
+        case .input: "Add one file—or a batch"
+        case .processing: "Keep work moving"
+        case .review: "Catch uncertain words"
+        case .finish: "Finish in your format"
         }
     }
 
     var message: String {
         switch self {
         case .splash:
-            "Private, offline transcription with a little help from your new feathered guide."
+            "Fast, private transcription that stays on your Mac."
         case .input:
-            "Choose a recording here, or drag one directly onto the card. You can record from the microphone beside it too."
+            "Choose audio, drag it here, or record. Select several files to build a queue."
         case .processing:
-            "The real progress card shows what Parrocchettami is doing while everything stays on your Mac."
+            "The queue runs one file at a time. You can keep reviewing History while it works."
         case .review:
-            "This review control reveals words the model was less sure about. They appear in orange so you can check them quickly."
+            "This preview shows how Review reveals low-confidence words before you edit them."
         case .finish:
-            "Choose a format, then export the finished transcript from this button. Your copy also stays in History."
+            "Choose the format you need and export. Every transcript is also saved in History."
         }
     }
 
@@ -48,16 +48,18 @@ enum TutorialStep: Int, CaseIterable, Identifiable {
         switch self {
         case .splash: nil
         case .input: .input
-        case .processing: .processing
+        case .processing: .queue
         case .review: .confidence
         case .finish: .export
         }
     }
+
+    var guidedIndex: Int { rawValue }
 }
 
 enum TutorialTarget: Hashable {
     case input
-    case processing
+    case queue
     case confidence
     case export
 }
@@ -137,16 +139,16 @@ private enum TutorialSound {
         case .complete: NSSound.Name("Glass")
         }
 
-        if let sound = NSSound(named: name) {
-            sound.stop()
-            sound.volume = 0.32
-            sound.play()
-        }
+        guard let sound = NSSound(named: name) else { return }
+        sound.stop()
+        sound.volume = 0.28
+        sound.play()
     }
 }
 
 struct TutorialView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @Binding var step: TutorialStep
     let targetFrame: CGRect?
@@ -155,8 +157,8 @@ struct TutorialView: View {
     let onSkip: () -> Void
 
     @State private var pulse = false
-    @State private var splashMascotVisible = false
-    @State private var splashCopyVisible = false
+    @State private var splashVisible = false
+    @AccessibilityFocusState private var coachmarkHasFocus: Bool
 
     var body: some View {
         ZStack {
@@ -170,99 +172,124 @@ struct TutorialView: View {
         }
         .onAppear {
             TutorialSound.arrive.play()
-            animateSplashIn()
+            revealSplash()
             guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
+            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
                 pulse = true
             }
         }
         .onChange(of: step) { _, newStep in
             if newStep == .splash {
-                splashMascotVisible = false
-                splashCopyVisible = false
-                animateSplashIn()
+                splashVisible = false
+                revealSplash()
+            }
+            if newStep != .splash {
+                DispatchQueue.main.async { coachmarkHasFocus = true }
             }
         }
         .onExitCommand(perform: skip)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Parrocchettami tutorial")
+        .accessibilityLabel("Parrocchettami quick tour")
     }
 
     private var splash: some View {
         ZStack {
-            Rectangle()
-                .fill(.regularMaterial)
-                .ignoresSafeArea()
-
-            RadialGradient(
-                colors: [Color.accentColor.opacity(0.24), Color.green.opacity(0.12), .clear],
-                center: .center,
-                startRadius: 30,
-                endRadius: min(canvasSize.width, canvasSize.height) * 0.62
-            )
+            Group {
+                if reduceTransparency {
+                    Color(nsColor: .windowBackgroundColor)
+                } else {
+                    Rectangle().fill(.regularMaterial)
+                }
+            }
             .ignoresSafeArea()
 
-            VStack(spacing: 20) {
+            RadialGradient(
+                colors: [Color.accentColor.opacity(0.18), Color.green.opacity(0.09), .clear],
+                center: UnitPoint(x: 0.5, y: 0.38),
+                startRadius: 24,
+                endRadius: min(canvasSize.width, canvasSize.height) * 0.58
+            )
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+
+            VStack(spacing: 22) {
                 ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.09))
+                        .frame(width: 210, height: 210)
+
                     Circle()
                         .stroke(
                             AngularGradient(
-                                colors: [Color.accentColor.opacity(0.58), Color.purple.opacity(0.35), Color.green.opacity(0.35), Color.accentColor.opacity(0.58)],
+                                colors: [Color.accentColor.opacity(0.62), Color.purple.opacity(0.32), Color.green.opacity(0.42), Color.accentColor.opacity(0.62)],
                                 center: .center
                             ),
-                            lineWidth: 3
+                            lineWidth: 2
                         )
-                        .frame(width: 270, height: 270)
-                        .scaleEffect(reduceMotion ? 1 : (pulse ? 1.06 : 0.96))
-                        .opacity(reduceMotion ? 0.45 : (pulse ? 0.68 : 0.28))
+                        .frame(width: 210, height: 210)
+                        .scaleEffect(reduceMotion ? 1 : (pulse ? 1.035 : 0.98))
+                        .opacity(reduceMotion ? 0.55 : (pulse ? 0.72 : 0.38))
 
                     if let image = TutorialMascotPose.waving.image {
                         Image(nsImage: image)
                             .resizable()
                             .scaledToFit()
-                            .frame(width: 330, height: 300)
+                            .frame(width: 238, height: 222)
                             .accessibilityLabel("Waving Parrocchettami parakeet")
                     }
                 }
-                .opacity(splashMascotVisible ? 1 : 0)
-                .offset(y: reduceMotion ? 0 : (splashMascotVisible ? 0 : 14))
+                .accessibilityElement(children: .combine)
 
-                VStack(spacing: 9) {
+                VStack(spacing: 8) {
                     Text(step.title)
-                        .font(.largeTitle.bold())
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .tracking(-0.7)
                     Text(step.message)
-                        .font(.body)
+                        .font(.title3)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth: 530)
                 }
 
-                HStack(spacing: 10) {
-                    Label("Offline", systemImage: "lock.fill")
-                    Label("25 languages", systemImage: "globe")
-                    Label("Editable", systemImage: "text.badge.checkmark")
+                HStack(spacing: 0) {
+                    valuePoint("Private", icon: "lock.fill", detail: "Offline by design")
+                    Divider().frame(height: 34)
+                    valuePoint("Flexible", icon: "square.stack.3d.up", detail: "One file or a batch")
+                    Divider().frame(height: 34)
+                    valuePoint("Reviewable", icon: "text.badge.checkmark", detail: "Confidence built in")
                 }
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(.quaternary.opacity(0.7), in: Capsule())
+                .frame(maxWidth: 560)
+                .padding(.vertical, 12)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                HStack(spacing: 12) {
-                    Button("Skip", action: skip)
+                HStack(spacing: 14) {
+                    Button("Not now", action: skip)
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
 
-                    Button("Start quick tour") {
-                        goForward()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                    Button("Show me around", action: goForward)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .keyboardShortcut(.defaultAction)
                 }
-                .padding(.top, 4)
+                .padding(.top, 2)
             }
+            .frame(maxWidth: 620)
             .padding(40)
-            .opacity(splashCopyVisible ? 1 : 0)
+            .opacity(splashVisible ? 1 : 0)
+            .offset(y: reduceMotion ? 0 : (splashVisible ? 0 : 10))
         }
+    }
+
+    private func valuePoint(_ title: String, icon: String, detail: String) -> some View {
+        VStack(spacing: 4) {
+            Label(title, systemImage: icon)
+                .font(.callout.weight(.semibold))
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -271,7 +298,8 @@ struct TutorialView: View {
 
         ZStack {
             SpotlightMask(spotlightRect: spotlight)
-                .fill(Color.black.opacity(0.50), style: FillStyle(eoFill: true))
+                .fill(Color.black.opacity(reduceTransparency ? 0.64 : 0.48), style: FillStyle(eoFill: true))
+                .ignoresSafeArea()
 
             if let spotlight {
                 targetGlow(around: spotlight)
@@ -286,9 +314,6 @@ struct TutorialView: View {
                     .id(step)
                     .transition(coachmarkTransition)
             }
-
-            progressIndicator
-                .position(x: canvasSize.width / 2, y: 24)
         }
     }
 
@@ -297,18 +322,10 @@ struct TutorialView: View {
 
         switch step.target {
         case .confidence:
-            // Liquid Glass draws this compact control asymmetrically outside
-            // its SwiftUI layout bounds. Follow the visible orange capsule.
-            return targetFrame
-                .insetBy(dx: 0, dy: 4)
-                .offsetBy(dx: -6, dy: 2)
+            return targetFrame.insetBy(dx: -3, dy: -2)
         case .export:
-            // Keep the spotlight on the visible export capsule rather than
-            // the button style's larger interaction region.
-            return targetFrame
-                .insetBy(dx: 2, dy: 5)
-                .offsetBy(dx: -1, dy: 3)
-        case .input, .processing:
+            return targetFrame.insetBy(dx: -3, dy: -2)
+        case .input, .queue:
             return targetFrame.insetBy(dx: -8, dy: -8)
         case .none:
             return targetFrame
@@ -320,15 +337,16 @@ struct TutorialView: View {
             .stroke(Color.accentColor, lineWidth: 3)
             .frame(width: frame.width, height: frame.height)
             .position(x: frame.midX, y: frame.midY)
-            .opacity(reduceMotion ? 0.82 : (pulse ? 1 : 0.58))
-            .shadow(color: Color.accentColor.opacity(0.38), radius: pulse ? 14 : 8)
+            .opacity(reduceMotion ? 0.9 : (pulse ? 1 : 0.68))
+            .shadow(color: Color.accentColor.opacity(0.34), radius: pulse ? 11 : 6)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private var targetCornerRadius: CGFloat {
         switch step.target {
         case .input: 20
-        case .processing: 14
+        case .queue: 16
         case .confidence: 9
         case .export: 10
         case .none: 16
@@ -336,135 +354,104 @@ struct TutorialView: View {
     }
 
     private var coachmark: some View {
-        HStack(alignment: .top, spacing: 15) {
-            if let image = step.mascot.image {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 108, height: 116)
-                    .accessibilityLabel("Parrocchettami parakeet guide")
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                if let image = step.mascot.image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 62, height: 66)
+                        .accessibilityLabel("Parrocchettami parakeet guide")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("STEP \(step.guidedIndex) OF 4")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                        .tracking(0.5)
+                    Text(step.title)
+                        .font(.headline)
+                        .accessibilityFocused($coachmarkHasFocus)
+                }
+
+                Spacer(minLength: 0)
             }
 
-            VStack(alignment: .leading, spacing: 9) {
-                Text(step.title)
-                    .font(.headline)
+            Text(step.message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
-                Text(step.message)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 8) {
-                    if step != .input {
-                        Button("Back", action: goBack)
-                    }
-
-                    Spacer()
-
-                    Button("Skip", action: skip)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-
-                    Button(step == .finish ? "Done" : "Next", action: goForward)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
+            HStack(spacing: 9) {
+                if step != .input {
+                    Button("Back", action: goBack)
                 }
-                .padding(.top, 3)
+
+                Spacer()
+
+                Button("Skip", action: skip)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+
+                Button(step == .finish ? "Done" : "Next", action: goForward)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(17)
         .frame(width: coachmarkWidth)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(
+            reduceTransparency ? Color(nsColor: .windowBackgroundColor) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.22), radius: 24, y: 12)
+        .shadow(color: .black.opacity(0.24), radius: 24, y: 12)
         .accessibilityElement(children: .contain)
-    }
-
-    private var progressIndicator: some View {
-        HStack(spacing: 7) {
-            ForEach(TutorialStep.allCases.dropFirst()) { candidate in
-                Capsule()
-                    .fill(candidate == step ? Color.white : Color.white.opacity(0.38))
-                    .frame(width: candidate == step ? 22 : 7, height: 7)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.black.opacity(0.34), in: Capsule())
-        .accessibilityLabel("Tutorial step \(step.rawValue) of 4, \(step.title)")
+        .accessibilityLabel("Tutorial step \(step.guidedIndex) of 4: \(step.title)")
     }
 
     private var coachmarkTransition: AnyTransition {
-        reduceMotion
-            ? .opacity
-            : .opacity.combined(with: .scale(scale: 0.96))
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98))
     }
 
     private func coachmarkPosition(for frame: CGRect) -> CGPoint {
-        let cardWidth = coachmarkWidth
-        let cardHeight: CGFloat = 230
-        let margin: CGFloat = 22
+        let width = coachmarkWidth
+        let height: CGFloat = 218
+        let margin: CGFloat = 20
+        let gap: CGFloat = 18
+
+        let fitsRight = frame.maxX + gap + width + margin <= canvasSize.width
+        let fitsLeft = frame.minX - gap - width - margin >= 0
+        let fitsBelow = frame.maxY + gap + height + margin <= canvasSize.height
 
         let proposed: CGPoint
-        switch step {
-        case .input:
-            if frame.maxX + cardWidth + 18 + margin <= canvasSize.width {
-                proposed = CGPoint(
-                    x: frame.maxX + cardWidth / 2 + 18,
-                    y: frame.midY
-                )
-            } else {
-                proposed = verticalCoachmarkPosition(for: frame, cardHeight: cardHeight, margin: margin)
-            }
-        case .processing:
-            proposed = verticalCoachmarkPosition(for: frame, cardHeight: cardHeight, margin: margin)
-        case .review, .finish:
-            proposed = verticalCoachmarkPosition(for: frame, cardHeight: cardHeight, margin: margin)
-        case .splash:
-            proposed = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+        if step == .input, fitsRight {
+            proposed = CGPoint(x: frame.maxX + gap + width / 2, y: frame.midY)
+        } else if (step == .review || step == .finish), fitsLeft {
+            proposed = CGPoint(x: frame.minX - gap - width / 2, y: frame.midY)
+        } else if fitsBelow {
+            proposed = CGPoint(x: frame.midX, y: frame.maxY + gap + height / 2)
+        } else {
+            proposed = CGPoint(x: frame.midX, y: frame.minY - gap - height / 2)
         }
 
         return CGPoint(
-            x: min(max(proposed.x, cardWidth / 2 + margin), canvasSize.width - cardWidth / 2 - margin),
-            y: min(max(proposed.y, cardHeight / 2 + margin), canvasSize.height - cardHeight / 2 - margin)
+            x: min(max(proposed.x, width / 2 + margin), canvasSize.width - width / 2 - margin),
+            y: min(max(proposed.y, height / 2 + margin), canvasSize.height - height / 2 - margin)
         )
     }
 
     private var coachmarkWidth: CGFloat {
-        if step == .input {
-            return min(300, max(280, canvasSize.width - 44))
-        }
-        return min(410, max(300, canvasSize.width - 44))
+        min(370, max(292, canvasSize.width - 40))
     }
 
-    private func verticalCoachmarkPosition(
-        for frame: CGRect,
-        cardHeight: CGFloat,
-        margin: CGFloat
-    ) -> CGPoint {
-        let belowY = frame.maxY + cardHeight / 2 + 22
-        if belowY + cardHeight / 2 + margin <= canvasSize.height {
-            return CGPoint(x: frame.midX, y: belowY)
-        }
-        return CGPoint(x: frame.midX, y: frame.minY - cardHeight / 2 - 22)
-    }
-
-    private func animateSplashIn() {
-        let mascotAnimation: Animation = reduceMotion
-            ? .easeOut(duration: 0.16)
-            : .easeOut(duration: 0.42)
-        let copyAnimation: Animation = reduceMotion
-            ? .easeOut(duration: 0.16)
-            : .easeOut(duration: 0.30).delay(0.07)
-
-        withAnimation(mascotAnimation) {
-            splashMascotVisible = true
-        }
-        withAnimation(copyAnimation) {
-            splashCopyVisible = true
+    private func revealSplash() {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeOut(duration: 0.34)) {
+            splashVisible = true
         }
     }
 
@@ -483,17 +470,19 @@ struct TutorialView: View {
 
     private func goBack() {
         guard let previous = TutorialStep(rawValue: step.rawValue - 1) else { return }
+        TutorialSound.move.play()
         withAnimation(stepAnimation) {
             step = previous
         }
     }
 
-    private var stepAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.14) : .easeOut(duration: 0.24)
+    private func skip() {
+        TutorialSound.move.play()
+        onSkip()
     }
 
-    private func skip() {
-        onSkip()
+    private var stepAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 1)
     }
 }
 

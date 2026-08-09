@@ -30,6 +30,7 @@ enum HistorySelectionRouter {
 struct ContentView: View {
     private enum SidebarSelection: Hashable {
         case newTranscription
+        case queue
         case history(UUID)
     }
 
@@ -44,6 +45,7 @@ struct ContentView: View {
     @EnvironmentObject private var history: HistoryManager
     @StateObject private var recorder = AudioRecorder()
     @StateObject private var modelInstaller = ModelInstaller()
+    @StateObject private var batchQueue = BatchTranscriptionQueue()
     @AppStorage("historyRetentionLimit") private var historyRetentionLimit = 0
     @AppStorage("hasCompletedTutorialV1") private var hasCompletedTutorial = false
     @AppStorage("defaultTranscriptionLanguage") private var defaultTranscriptionLanguage = ""
@@ -78,6 +80,8 @@ struct ContentView: View {
     @State private var tutorialStep: TutorialStep = .splash
     @State private var tutorialOutputFormat: OutputFormat = .markdown
     @State private var tutorialGrouping: Double = 0.5
+    @State private var queueNotice: String?
+    @State private var lastBatchExportDirectory: URL?
     @FocusState private var isSidebarRenameFocused: Bool
 
     private static let recordingNameFormatter: DateFormatter = {
@@ -91,7 +95,7 @@ struct ContentView: View {
 
     private var isBusy: Bool {
         recorder.isRecording || recorder.isFinishingRecording
-            || isStartingTranscription || transcriber.isTranscribing
+            || isStartingTranscription || transcriber.isTranscribing || batchQueue.isRunning
     }
 
     private var recordingStatus: StatusBadge.RecordingStatus {
@@ -110,7 +114,7 @@ struct ContentView: View {
             get: { showTutorial ? .newTranscription : sidebarSelection },
             set: { selection in
                 guard !showTutorial else { return }
-                if selection == .newTranscription, isBusy { return }
+                if isBusy, selection == .newTranscription, selection != sidebarSelection { return }
                 sidebarSelection = selection
             }
         )
@@ -248,6 +252,8 @@ struct ContentView: View {
             case let .history(id):
                 guard let entry = history.entries.first(where: { $0.id == id }) else { return }
                 openHistoryEntry(entry)
+            case .queue:
+                break
             case .newTranscription, .none:
                 if transcriber.transcriptionResult != nil || selectedFile != nil {
                     clearFile()
@@ -263,6 +269,19 @@ struct ContentView: View {
                transcriber.transcriptionResult == nil,
                !recorder.isRecording {
                 selectedLanguage = newLanguage
+            }
+        }
+        .onChange(of: batchQueue.isRunning) { wasRunning, isRunning in
+            if wasRunning, !isRunning, batchQueue.isFinished,
+               batchQueue.failedCount == 0, batchQueue.cancelledCount == 0,
+               let sound = NSSound(named: NSSound.Name("Glass")) {
+                sound.volume = 0.28
+                sound.play()
+            }
+        }
+        .onAppear {
+            if batchQueue.hasJobs, sidebarSelection == .newTranscription {
+                sidebarSelection = .queue
             }
         }
     }
@@ -327,6 +346,20 @@ struct ContentView: View {
                 newTranscriptionRow
                     .tag(SidebarSelection.newTranscription)
                     .listRowInsets(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
+
+                if batchQueue.hasJobs {
+                    HStack(spacing: 9 * interfaceZoom.scale) {
+                        Image(systemName: "list.bullet.rectangle")
+                            .frame(width: 16 * interfaceZoom.scale)
+                        Text("Queue")
+                        Spacer()
+                        Text(queueSidebarStatus)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .tag(SidebarSelection.queue)
+                    .accessibilityLabel("Transcription queue, \(batchQueue.jobs.count) jobs")
+                }
             }
 
             Section {
@@ -374,6 +407,14 @@ struct ContentView: View {
         .navigationTitle("Parrocchettami")
         .safeAreaInset(edge: .bottom) {
             HStack {
+                SettingsLink {
+                    Label("Settings…", systemImage: "gearshape")
+                        .font(.system(size: 12 * interfaceZoom.scale))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Settings (⌘,)")
+                .accessibilityLabel("Open Settings")
                 Spacer()
                 creditsButton
             }
@@ -393,6 +434,17 @@ struct ContentView: View {
                 .accessibilityLabel("History options")
             }
         }
+    }
+
+    private var queueSidebarStatus: String {
+        let processed = batchQueue.jobs.filter { $0.status.isTerminal }.count
+        if batchQueue.isRunning {
+            return "\(min(processed + 1, batchQueue.jobs.count))/\(batchQueue.jobs.count)"
+        }
+        if batchQueue.pendingCount > 0 {
+            return "\(batchQueue.pendingCount) waiting"
+        }
+        return "\(processed) done"
     }
 
     @ViewBuilder
@@ -482,9 +534,9 @@ struct ContentView: View {
     @ViewBuilder
     private var regularDetail: some View {
         switch sidebarSelection {
-        case .history:
-            if let result = transcriber.transcriptionResult {
-                transcriptDetail(result)
+        case let .history(id):
+            if let entry = history.entries.first(where: { $0.id == id }) {
+                transcriptDetail(entry.result)
             } else {
                 ContentUnavailableView(
                     "Choose a transcript",
@@ -492,6 +544,8 @@ struct ContentView: View {
                     description: Text("Select a transcript from the sidebar to review it.")
                 )
             }
+        case .queue:
+            batchQueueDetail
         case .newTranscription, .none:
             if transcriber.isTranscribing {
                 progressDetail
@@ -537,15 +591,7 @@ struct ContentView: View {
     }
 
     private var tutorialProgressDetail: some View {
-        TranscriptionProgressView(
-            fileName: "Interview.m4a",
-            audioDuration: 83,
-            phase: .transcribing,
-            progress: 0.42,
-            onCancel: nil
-        )
-        .tutorialTarget(.processing)
-        .frame(maxWidth: 720, alignment: .leading)
+        TutorialQueuePreview()
         .padding(36)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -642,6 +688,39 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
+    private var batchQueueDetail: some View {
+        BatchQueueView(
+            jobs: batchQueue.jobs,
+            activeJobID: batchQueue.activeJobID,
+            isRunning: batchQueue.isRunning,
+            isPaused: batchQueue.isPaused,
+            phase: transcriber.transcriptionPhase,
+            activeProgress: transcriber.transcriptionProgress,
+            languages: supportedLanguages,
+            notice: queueNotice,
+            canShowExport: lastBatchExportDirectory != nil,
+            onAddFiles: openQueueFilePicker,
+            onStart: startBatchQueue,
+            onPauseAfterCurrent: batchQueue.pauseAfterCurrent,
+            onCancel: { batchQueue.cancel($0, transcriber: transcriber) },
+            onRetry: { retryBatchJob($0) },
+            onRemove: { batchQueue.remove($0) },
+            onMove: { batchQueue.moveWaitingJob($0, earlier: $1) },
+            onLanguage: { id, language in
+                batchQueue.updateLanguage(code: language.code, name: language.name, for: id)
+            },
+            onReview: reviewBatchResult,
+            onReviewResults: reviewFirstBatchResult,
+            onExportAll: exportCompletedBatch,
+            onShowExport: showLastBatchExport,
+            onClearFinished: {
+                batchQueue.clearFinished()
+                if !batchQueue.hasJobs { startNewTranscription() }
+            },
+            onCancelRemaining: { batchQueue.cancelRemaining(transcriber: transcriber) }
+        )
+    }
+
     private func transcriptDetail(_ result: TranscriptionResult) -> some View {
         let entryID = currentHistoryEntryID
         let entry = entryID.flatMap { id in history.entries.first(where: { $0.id == id }) }
@@ -726,7 +805,7 @@ struct ContentView: View {
                 onToggleRecording: toggleRecording,
                 onStopRecording: stopRecording,
                 onDiscardRecording: { showDiscardRecordingConfirmation = true },
-                onDropFile: { setFile($0) },
+                onDropFiles: handleSelectedFiles,
                 onDropError: showError
             )
         }
@@ -848,17 +927,38 @@ struct ContentView: View {
     }
 
     private func openFilePicker() {
+        if batchQueue.isRunning {
+            openQueueFilePicker()
+            return
+        }
         guard !isBusy else { return }
         let panel = NSOpenPanel()
         panel.title = "Choose audio to transcribe"
         panel.prompt = "Choose"
-        panel.message = "Choose an audio file. It will be processed locally on this Mac."
+        panel.message = "Choose one file, or select several to create a transcription queue. Everything is processed locally."
         panel.allowedContentTypes = supportedAudioTypes
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        setFile(url)
+        guard panel.runModal() == .OK else { return }
+        handleSelectedFiles(panel.urls)
+    }
+
+    private func openQueueFilePicker() {
+        guard !recorder.isRecording,
+              !recorder.isFinishingRecording,
+              !isStartingTranscription,
+              (!transcriber.isTranscribing || batchQueue.isRunning) else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Add audio to queue"
+        panel.prompt = "Add to Queue"
+        panel.message = "Select one or more audio files. New files join the end of the queue."
+        panel.allowedContentTypes = supportedAudioTypes
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+
+        guard panel.runModal() == .OK else { return }
+        enqueueBatch(panel.urls)
     }
 
     private var supportedAudioTypes: [UTType] {
@@ -866,11 +966,150 @@ struct ContentView: View {
             + ["flac", "ogg", "opus", "m4a", "aiff", "aac"].compactMap { UTType(filenameExtension: $0) }
     }
 
+    private func handleSelectedFiles(_ urls: [URL]) {
+        let validURLs = urls.filter(isSupportedAudioFile)
+        guard !validURLs.isEmpty else { return }
+        if validURLs.count == 1, urls.count == 1, let url = validURLs.first {
+            setFile(url)
+        } else {
+            enqueueBatch(validURLs)
+        }
+        if validURLs.count != urls.count {
+            queueNotice = "\(validURLs.count) added · \(urls.count - validURLs.count) skipped"
+        }
+    }
+
+    private func isSupportedAudioFile(_ url: URL) -> Bool {
+        ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aiff", "aac"]
+            .contains(url.pathExtension.lowercased())
+    }
+
+    private func enqueueBatch(_ urls: [URL]) {
+        guard !urls.isEmpty,
+              !isStartingTranscription,
+              (!transcriber.isTranscribing || batchQueue.isRunning) else { return }
+
+        let existingIDs = Set(batchQueue.jobs.map(\.id))
+        batchQueue.enqueue(
+            urls,
+            languageCode: selectedLanguage,
+            languageName: selectedLanguageName
+        )
+        let newJobs = batchQueue.jobs.filter { !existingIDs.contains($0.id) }
+        sidebarSelection = .queue
+
+        for job in newJobs {
+            Task {
+                let duration = await getDuration(job.sourceURL)
+                await MainActor.run {
+                    batchQueue.updateDuration(duration, for: job.id)
+                }
+            }
+        }
+    }
+
+    private func startBatchQueue() {
+        batchQueue.start(transcriber: transcriber) { job, result in
+            history.add(
+                from: result,
+                fileName: job.displayName,
+                audioDuration: job.audioDuration,
+                languageCode: job.languageCode,
+                languageName: job.languageName,
+                outputFormat: .markdown,
+                grouping: 0.5,
+                sourceFileName: job.sourceURL.lastPathComponent
+            ).id
+        }
+    }
+
+    private func retryBatchJob(_ jobID: UUID) {
+        batchQueue.retry(jobID)
+    }
+
+    private func reviewFirstBatchResult() {
+        guard let id = batchQueue.jobs.compactMap({ job -> UUID? in
+            if case let .completed(historyEntryID) = job.status { return historyEntryID }
+            return nil
+        }).first else { return }
+        reviewBatchResult(id)
+    }
+
+    private func reviewBatchResult(_ historyEntryID: UUID) {
+        if history.entries.contains(where: { $0.id == historyEntryID }) {
+            sidebarSelection = .history(historyEntryID)
+            return
+        }
+        guard let job = batchQueue.jobs.first(where: {
+            if case let .completed(historyEntryID: id) = $0.status { return id == historyEntryID }
+            return false
+        }), let result = batchQueue.result(forHistoryEntryID: historyEntryID) else {
+            queueNotice = "This result is no longer available. Retry the file to recreate it."
+            return
+        }
+        let restored = history.add(
+            from: result,
+            fileName: job.displayName,
+            audioDuration: job.audioDuration,
+            languageCode: job.languageCode,
+            languageName: job.languageName,
+            outputFormat: .markdown,
+            grouping: 0.5,
+            sourceFileName: job.sourceURL.lastPathComponent
+        )
+        sidebarSelection = .history(restored.id)
+    }
+
+    private func exportCompletedBatch() {
+        let exports = batchQueue.jobs.compactMap { job -> (String, TranscriptionResult, Double)? in
+            guard case let .completed(historyEntryID) = job.status else { return nil }
+            if let entry = history.entries.first(where: { $0.id == historyEntryID }) {
+                return (entry.fileName, entry.result, entry.grouping)
+            }
+            guard let result = batchQueue.result(forHistoryEntryID: historyEntryID) else { return nil }
+            return (job.displayName, result, 0.5)
+        }
+        guard !exports.isEmpty else { return }
+
+        let panel = NSOpenPanel()
+        panel.title = "Export Completed Transcriptions"
+        panel.prompt = "Export Here"
+        panel.message = "Exports \(exports.count) completed transcript\(exports.count == 1 ? "" : "s") as Markdown files."
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let directory = panel.url else { return }
+
+        do {
+            for item in exports {
+                let originalBase = URL(fileURLWithPath: item.0).deletingPathExtension().lastPathComponent
+                let base = originalBase
+                    .replacingOccurrences(of: "[/\\\\:\\p{C}]+", with: "-", options: .regularExpression)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+                var destination = directory.appendingPathComponent((base.isEmpty ? "transcription" : base) + ".md")
+                var suffix = 2
+                while FileManager.default.fileExists(atPath: destination.path) {
+                    destination = directory.appendingPathComponent("\(base.isEmpty ? "transcription" : base)-\(suffix).md")
+                    suffix += 1
+                }
+                try item.1.formatted(as: .markdown, grouping: item.2)
+                    .write(to: destination, atomically: true, encoding: .utf8)
+            }
+            lastBatchExportDirectory = directory
+            queueNotice = "Exported \(exports.count) transcript\(exports.count == 1 ? "" : "s")"
+        } catch {
+            showError("The batch could not be fully exported: \(error.localizedDescription)")
+        }
+    }
+
+    private func showLastBatchExport() {
+        guard let directory = lastBatchExportDirectory else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([directory])
+    }
+
     private func setFile(_ url: URL, displayName: String? = nil) {
         guard !isStartingTranscription, !transcriber.isTranscribing else { return }
-        let ext = url.pathExtension.lowercased()
-        let supported = ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aiff", "aac"]
-        guard supported.contains(ext) else {
+        guard isSupportedAudioFile(url) else {
             showError("“\(url.lastPathComponent)” is not a supported audio file.\nSupported formats: WAV, MP3, M4A, FLAC, OGG, OPUS, AIFF, AAC.")
             return
         }

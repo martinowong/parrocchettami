@@ -14,7 +14,7 @@ struct InputWorkspace: View {
     let onToggleRecording: () -> Void
     let onStopRecording: () -> Void
     let onDiscardRecording: () -> Void
-    let onDropFile: (URL) -> Void
+    let onDropFiles: ([URL]) -> Void
     let onDropError: (String) -> Void
 
     @State private var isDropTargeted = false
@@ -53,10 +53,10 @@ struct InputWorkspace: View {
         Button(action: onChooseFile) {
             SourceActionTile(tint: .blue,
                              symbol: isDropTargeted ? "arrow.down.doc.fill" : "waveform.badge.plus",
-                             title: isDropTargeted ? "Drop to transcribe" : "Choose an audio file",
-                             subtitle: isDropTargeted ? "Release to start transcription" : "or drag and drop it here",
-                             detail: isDropTargeted ? nil : "All common audio formats") {
-                Label("Drop a file here", systemImage: "arrow.down.doc")
+                             title: isDropTargeted ? "Drop to transcribe" : "Choose audio files",
+                             subtitle: isDropTargeted ? "Release to add them" : "or drag and drop them here",
+                             detail: isDropTargeted ? nil : "Select one file or create a queue") {
+                Label("Drop audio here", systemImage: "arrow.down.doc")
                     .lineLimit(1)
                 Spacer(minLength: 12)
                 ShortcutHint("⌘O", tint: .blue)
@@ -71,8 +71,8 @@ struct InputWorkspace: View {
             handleDrop(providers)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Choose an audio file")
-        .accessibilityHint("Choose a file or drag audio into this area.")
+        .accessibilityLabel("Choose audio files")
+        .accessibilityHint("Choose one or more files, or drag audio into this area.")
         .tutorialTarget(.input)
     }
 
@@ -205,46 +205,72 @@ struct InputWorkspace: View {
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         guard isReady, !isTranscribing, !recorder.isRecording, !recorder.isFinishingRecording,
-              let provider = providers.first else { return false }
+              !providers.isEmpty else { return false }
 
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
-            if let error {
-                DispatchQueue.main.async {
-                    onDropError("The dropped file could not be opened: \(error.localizedDescription)")
+        let accumulator = DropAccumulator(expectedCount: providers.count)
+        for (index, provider) in providers.enumerated() {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+                accumulator.append(index: index, item: item, error: error) { urls, firstError in
+                    DispatchQueue.main.async {
+                        if !urls.isEmpty {
+                            onDropFiles(urls)
+                        }
+                        if let firstError { onDropError(firstError) }
+                    }
                 }
-                return
-            }
-            let droppedURL: URL?
-            if let data = item as? Data {
-                droppedURL = URL(dataRepresentation: data, relativeTo: nil)
-            } else if let url = item as? URL {
-                droppedURL = url
-            } else if let url = item as? NSURL {
-                droppedURL = url as URL
-            } else {
-                droppedURL = nil
-            }
-
-            guard let url = droppedURL else {
-                DispatchQueue.main.async {
-                    onDropError("The dropped item is not a file that Parrocchettami can open.")
-                }
-                return
-            }
-            let ext = url.pathExtension.lowercased()
-            guard ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aiff", "aac"].contains(ext) else {
-                DispatchQueue.main.async {
-                    onDropError("“\(url.lastPathComponent)” is not a supported audio file.\nSupported formats: WAV, MP3, M4A, FLAC, OGG, OPUS, AIFF, AAC.")
-                }
-                return
-            }
-            DispatchQueue.main.async {
-                onDropFile(url)
             }
         }
         return true
     }
 
+}
+
+private final class DropAccumulator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var remaining: Int
+    private var urls: [Int: URL] = [:]
+    private var firstError: String?
+
+    init(expectedCount: Int) {
+        remaining = expectedCount
+    }
+
+    func append(
+        index: Int,
+        item: NSSecureCoding?,
+        error: Error?,
+        completion: ([URL], String?) -> Void
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if let error, firstError == nil {
+            firstError = "A dropped file could not be opened: \(error.localizedDescription)"
+        } else if let url = Self.url(from: item) {
+            let supported = ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aiff", "aac"]
+            if supported.contains(url.pathExtension.lowercased()) {
+                urls[index] = url
+            } else if firstError == nil {
+                firstError = "“\(url.lastPathComponent)” is not a supported audio file."
+            }
+        } else if firstError == nil {
+            firstError = "A dropped item is not a file that Parrocchettami can open."
+        }
+
+        remaining -= 1
+        if remaining == 0 {
+            completion(urls.sorted(by: { $0.key < $1.key }).map(\.value), firstError)
+        }
+    }
+
+    private static func url(from item: NSSecureCoding?) -> URL? {
+        if let data = item as? Data {
+            return URL(dataRepresentation: data, relativeTo: nil)
+        }
+        if let url = item as? URL { return url }
+        if let url = item as? NSURL { return url as URL }
+        return nil
+    }
 }
 
 private struct SourceIcon: View {

@@ -39,5 +39,6 @@ struct ParrocchettamiApp: App {
                 .environmentObject(appUpdater)
                 .environmentObject(history)
         }
+        .windowResizability(.contentMinSize)
     }
 }

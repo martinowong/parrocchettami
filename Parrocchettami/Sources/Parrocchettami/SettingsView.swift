@@ -59,11 +59,14 @@ struct SettingsView: View {
                 }
         }
         .frame(
-            minWidth: 560,
-            idealWidth: 600,
-            minHeight: 520,
-            idealHeight: 620
+            minWidth: 520,
+            idealWidth: 620,
+            maxWidth: .infinity,
+            minHeight: 440,
+            idealHeight: 560,
+            maxHeight: .infinity
         )
+        .background(SettingsWindowConfigurator())
     }
 
     private var appVersion: String {
@@ -78,5 +81,24 @@ struct SettingsView: View {
             return shortVersion
         }
         return "\(shortVersion) (\(build))"
+    }
+}
+
+private struct SettingsWindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { configure(view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { configure(nsView.window) }
+    }
+
+    private func configure(_ window: NSWindow?) {
+        guard let window else { return }
+        window.styleMask.insert(.resizable)
+        window.contentMinSize = NSSize(width: 520, height: 440)
+        window.standardWindowButton(.zoomButton)?.isEnabled = true
     }
 }

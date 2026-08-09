@@ -294,7 +294,6 @@ struct TranscriptView: View {
                         }
                     }
                     .textSelection(.enabled)
-                    .accessibilityLabel("Transcript")
                 }
                 .padding(24)
                 .frame(maxWidth: 860, alignment: .leading)
