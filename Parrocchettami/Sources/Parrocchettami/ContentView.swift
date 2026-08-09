@@ -405,21 +405,27 @@ struct ContentView: View {
             max: 300 * interfaceZoom.scale
         )
         .navigationTitle("Parrocchettami")
-        .safeAreaInset(edge: .bottom) {
-            HStack {
-                SettingsLink {
-                    Label("Settings…", systemImage: "gearshape")
-                        .font(.system(size: 12 * interfaceZoom.scale))
-                        .foregroundStyle(.secondary)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                Divider()
+
+                HStack(spacing: 12) {
+                    SettingsLink {
+                        Label("Settings…", systemImage: "gearshape")
+                            .font(.system(size: 12 * interfaceZoom.scale, weight: .medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Settings (⌘,)")
+                    .accessibilityLabel("Open Settings")
+
+                    Spacer(minLength: 8)
+                    creditsButton
                 }
-                .buttonStyle(.plain)
-                .help("Settings (⌘,)")
-                .accessibilityLabel("Open Settings")
-                Spacer()
-                creditsButton
+                .padding(.horizontal, 12)
+                .frame(minHeight: 40 * interfaceZoom.scale)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .background(.regularMaterial)
         }
         .toolbar {
             ToolbarItem(placement: .automatic) {
