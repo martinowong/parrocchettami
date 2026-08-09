@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN_DIR="$SCRIPT_DIR/bin"
 MODELS_DIR="$SCRIPT_DIR/models"
 
-PARAKEET_VERSION="v0.4.0"
+PARAKEET_VERSION="v0.5.0"
 PARAKEET_VERSION_NUMBER="${PARAKEET_VERSION#v}"
 MODEL_FILE="tdt-0.6b-v3-q5_k.gguf"
 MODEL_URL="https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/main/$MODEL_FILE"
@@ -45,10 +45,10 @@ fi
 
 if [ "$ARCH" = "arm64" ]; then
     BINARY_ARCHIVE="parakeet-$PARAKEET_VERSION-bin-macos-metal-arm64.tar.gz"
-    BINARY_SHA256="e607d8700bec29c5bf8fa2e8155adfbf92d4433d98608a9dd866633ea7d01767"
+    BINARY_SHA256="819999afb74cfcbb2c8bf4cfff398ef35616c016bca1a311e0ef9660bb4708ee"
 elif [ "$ARCH" = "x86_64" ]; then
     BINARY_ARCHIVE="parakeet-$PARAKEET_VERSION-bin-macos-cpu-x64.tar.gz"
-    BINARY_SHA256="6f985e7a7185646e97a2d4fa7953b2019327ad56ad677f0602c666745d036a8d"
+    BINARY_SHA256="7acddf9cc47684f6e3fba54d50768f8b301947fcb6a9ec65c64443704cc4896f"
 else
     echo "ERROR: Unsupported architecture: $ARCH" >&2
     exit 1
