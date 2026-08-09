@@ -25,7 +25,7 @@ enum TutorialStep: Int, CaseIterable, Identifiable {
         case .splash:
             "Fast, private transcription that stays on your Mac."
         case .input:
-            "Choose audio, drag it here, or record. Select several files to build a queue."
+            "Choose audio or drag it here. Select several files to build a queue."
         case .processing:
             "The queue runs one file at a time. You can keep reviewing History while it works."
         case .review:

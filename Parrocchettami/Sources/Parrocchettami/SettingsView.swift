@@ -87,18 +87,28 @@ struct SettingsView: View {
 private struct SettingsWindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async { configure(view.window) }
+        scheduleConfiguration(for: view)
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { configure(nsView.window) }
+        scheduleConfiguration(for: nsView)
+    }
+
+    private func scheduleConfiguration(for view: NSView) {
+        for delay in [0.0, 0.15, 0.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                configure(view.window)
+            }
+        }
     }
 
     private func configure(_ window: NSWindow?) {
         guard let window else { return }
         window.styleMask.insert(.resizable)
         window.contentMinSize = NSSize(width: 520, height: 440)
+        window.contentMaxSize = NSSize(width: 10_000, height: 10_000)
+        window.maxSize = NSSize(width: 10_000, height: 10_000)
         window.standardWindowButton(.zoomButton)?.isEnabled = true
     }
 }

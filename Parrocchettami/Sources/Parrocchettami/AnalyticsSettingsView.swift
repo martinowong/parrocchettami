@@ -83,7 +83,7 @@ struct AnalyticsSettingsView: View {
 
     private var audioSummaryCard: some View {
         summaryCard(
-            title: "Audio transcribed",
+            title: "All-time audio",
             value: Self.formattedDuration(allTimeAudioDuration, locale: locale),
             symbol: "waveform",
             tint: .blue
@@ -92,7 +92,7 @@ struct AnalyticsSettingsView: View {
 
     private var wordsSummaryCard: some View {
         summaryCard(
-            title: "Words transcribed",
+            title: "All-time words",
             value: allTimeWordCount.formatted(.number.locale(locale)),
             symbol: "text.word.spacing",
             tint: .purple
@@ -259,7 +259,7 @@ struct AnalyticsSettingsView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, minHeight: 230)
+        .frame(maxWidth: .infinity, minHeight: 142)
         .padding(.horizontal, 24)
         .accessibilityElement(children: .combine)
     }
