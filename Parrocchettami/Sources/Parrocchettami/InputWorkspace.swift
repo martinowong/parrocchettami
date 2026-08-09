@@ -28,17 +28,25 @@ struct InputWorkspace: View {
 
     private var sourceActions: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) {
+            HStack(spacing: 0) {
                 fileDropTarget
+                Divider()
                 recordingAction
             }
 
-            VStack(spacing: 16) {
+            VStack(spacing: 0) {
                 fileDropTarget
+                Divider()
                 recordingAction
             }
         }
-        .frame(minHeight: 300 * interfaceZoom)
+        .frame(minHeight: 250 * interfaceZoom)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var fileDropTarget: some View {
@@ -55,7 +63,7 @@ struct InputWorkspace: View {
             }
         }
         .buttonStyle(SourceActionButtonStyle(tint: .blue, isEmphasized: isDropTargeted))
-        .frame(maxWidth: .infinity, minHeight: 300 * interfaceZoom)
+        .frame(maxWidth: .infinity, minHeight: 250 * interfaceZoom)
         .keyboardShortcut("o", modifiers: .command)
         .disabled(recorder.isRecording || recorder.isFinishingRecording || !isReady || isTranscribing)
         .help("Choose audio to transcribe (⌘O)")
@@ -78,12 +86,12 @@ struct InputWorkspace: View {
                 idleRecordingAction
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 300 * interfaceZoom)
+        .frame(maxWidth: .infinity, minHeight: 250 * interfaceZoom)
     }
 
     private var idleRecordingAction: some View {
         SourceActionTile(
-            tint: .green,
+            tint: .red,
             symbol: "mic.fill",
             title: "Record from microphone",
             subtitle: "Capture a new recording"
@@ -96,22 +104,14 @@ struct InputWorkspace: View {
                     Label("Record", systemImage: "record.circle")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.green)
+                .tint(.red)
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!isReady || isTranscribing || recorder.isFinishingRecording)
                 .help("Start recording (⌘R)")
                 .accessibilityHint("Starts recording from the selected microphone.")
             }
         }
-        .background {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .overlay(Color.green.opacity(0.035))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.primary.opacity(0.09), lineWidth: 1)
-        }
+        .background(Color.clear)
     }
 
     private var recordingCard: some View {
@@ -153,9 +153,9 @@ struct InputWorkspace: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(Color.red.opacity(0.22), lineWidth: 1)
         }
     }
@@ -175,9 +175,9 @@ struct InputWorkspace: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(16)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
         }
         .accessibilityElement(children: .combine)
@@ -261,7 +261,6 @@ private struct SourceIcon: View {
             .background(.regularMaterial, in: Circle())
             .background(color.opacity(0.10), in: Circle())
             .overlay(Circle().stroke(color.opacity(0.16), lineWidth: 1))
-            .shadow(color: color.opacity(0.12), radius: 4, y: 2)
     }
 }
 
@@ -352,19 +351,15 @@ private struct SourceActionButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-                    .overlay(tint.opacity(isEmphasized ? 0.11 : 0.035))
-            }
+            .background(tint.opacity(isEmphasized ? 0.10 : (configuration.isPressed ? 0.055 : 0.025)))
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(isEmphasized ? tint.opacity(0.72) : Color.primary.opacity(0.09), lineWidth: isEmphasized ? 2 : 1)
+                if isEmphasized {
+                    Rectangle()
+                        .stroke(tint.opacity(0.65), lineWidth: 2)
+                }
             }
-            .shadow(color: .black.opacity(configuration.isPressed ? 0.05 : 0.10), radius: configuration.isPressed ? 3 : 10, y: configuration.isPressed ? 1 : 4)
-            .brightness(configuration.isPressed ? -0.015 : 0)
-            .scaleEffect(configuration.isPressed ? 0.992 : 1)
-            .animation(.spring(response: 0.24, dampingFraction: 1), value: configuration.isPressed)
+            .brightness(configuration.isPressed ? -0.012 : 0)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
     }
 }
 

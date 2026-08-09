@@ -110,6 +110,7 @@ struct ContentView: View {
             get: { showTutorial ? .newTranscription : sidebarSelection },
             set: { selection in
                 guard !showTutorial else { return }
+                if selection == .newTranscription, isBusy { return }
                 sidebarSelection = selection
             }
         )
@@ -306,40 +307,14 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
-    private var newTranscriptionButton: some View {
-        if #available(macOS 26.0, *) {
-            Button(action: startNewTranscription) {
-                newTranscriptionLabel
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.roundedRectangle(radius: 11))
-            .keyboardShortcut("n", modifiers: .command)
-            .popButtonPressEffect()
-        } else {
-            Button(action: startNewTranscription) {
-                newTranscriptionLabel
-            }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.roundedRectangle(radius: 11))
-            .keyboardShortcut("n", modifiers: .command)
-            .popButtonPressEffect()
-        }
-    }
-
-    private var newTranscriptionLabel: some View {
-        HStack(spacing: 9 * interfaceZoom.scale) {
-            Image(systemName: "plus")
-                .fontWeight(.semibold)
-                .foregroundStyle(.tint)
-            Text("New Transcription")
-                .font(.system(size: 13 * interfaceZoom.scale, weight: .medium))
-                .foregroundStyle(.primary)
-            Spacer()
-        }
-        .padding(.horizontal, 4 * interfaceZoom.scale)
-        .frame(maxWidth: .infinity, minHeight: 30 * interfaceZoom.scale, alignment: .leading)
-        .contentShape(Rectangle())
+    private var newTranscriptionRow: some View {
+        Label("New Transcription", systemImage: "plus")
+            .font(.system(size: 13 * interfaceZoom.scale, weight: .medium))
+            .frame(maxWidth: .infinity, minHeight: 24 * interfaceZoom.scale, alignment: .leading)
+            .contentShape(Rectangle())
+        .disabled(isBusy)
+        .help(isBusy ? "Finish the current transcription first" : "Start a new transcription")
+        .accessibilityHint("Clears the current result and opens a fresh transcription.")
     }
 
     private var sidebar: some View {
@@ -349,15 +324,9 @@ struct ContentView: View {
             }
 
             Section {
-                newTranscriptionButton
-                .tag(SidebarSelection.newTranscription)
-                .listRowInsets(EdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 10))
-                .listRowBackground(
-                    showTutorial || sidebarSelection == .newTranscription
-                        ? Color.accentColor.opacity(0.14)
-                        : Color.clear
-                )
-                .accessibilityHint("Clears the current result and opens a fresh transcription.")
+                newTranscriptionRow
+                    .tag(SidebarSelection.newTranscription)
+                    .listRowInsets(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
             }
 
             Section {
@@ -952,6 +921,7 @@ struct ContentView: View {
     }
 
     private func startNewTranscription() {
+        guard !isBusy else { return }
         clearFile()
         selectedLanguage = defaultTranscriptionLanguage
         currentTranscriptLanguageName = selectedLanguageName

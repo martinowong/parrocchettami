@@ -480,14 +480,13 @@ struct TranscriptView: View {
 
     private var copyButton: some View {
         Button(action: copyTranscript) {
-            Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
-                .frame(width: 18 * interfaceZoom, height: 18 * interfaceZoom)
+            Label(didCopy ? "Copied" : "Copy", systemImage: didCopy ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 13 * interfaceZoom, weight: .medium))
         }
-        .modifier(AdaptiveGlassButtonStyle())
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .popButtonPressEffect()
+        .buttonStyle(.borderedProminent)
+        .controlSize(.regular)
         .tint(didCopy ? .green : .accentColor)
+        .fixedSize()
         .accessibilityLabel(didCopy ? "Transcript copied" : "Copy transcript to clipboard")
         .accessibilityHint("Copies the current transcript text to the clipboard.")
         .help("Copy transcript to clipboard")
@@ -642,9 +641,8 @@ struct TranscriptView: View {
                 Image(systemName: "ellipsis")
                     .frame(width: 18 * interfaceZoom, height: 18 * interfaceZoom)
             }
-            .modifier(AdaptiveGlassButtonStyle())
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
             .help("More transcript actions")
             .accessibilityLabel("More transcript actions")
         }
@@ -657,8 +655,7 @@ struct TranscriptView: View {
             Label("Export", systemImage: "square.and.arrow.up")
                 .font(.system(size: 13 * interfaceZoom))
         }
-        .modifier(AdaptiveGlassButtonStyle())
-        .popButtonPressEffect()
+        .buttonStyle(.bordered)
         .fixedSize()
         .help("Export in the selected format")
         .accessibilityHint("Exports the current transcript in the selected format.")
@@ -671,10 +668,8 @@ struct TranscriptView: View {
                 .font(.system(size: 13 * interfaceZoom, weight: .medium))
                 .frame(width: 18 * interfaceZoom, height: 18 * interfaceZoom)
         }
-        .modifier(AdaptiveGlassButtonStyle())
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .popButtonPressEffect()
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
         .help(isEditing ? "Done editing" : "Edit transcript")
         .accessibilityLabel(isEditing ? "Done editing transcript" : "Edit transcript")
     }
@@ -685,8 +680,7 @@ struct TranscriptView: View {
                 .font(.system(size: 12 * interfaceZoom, weight: .medium))
                 .monospacedDigit()
         }
-        .modifier(AdaptiveGlassButtonStyle())
-        .popButtonPressEffect()
+        .buttonStyle(.bordered)
         .tint(confidenceReviewIsVisible ? .orange : .accentColor)
         .fixedSize()
         .help("Review words below 72% confidence")
@@ -703,10 +697,8 @@ struct TranscriptView: View {
                 .font(.system(size: 13 * interfaceZoom, weight: .medium))
                 .frame(width: 18 * interfaceZoom, height: 18 * interfaceZoom)
         }
-        .modifier(AdaptiveGlassButtonStyle())
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .popButtonPressEffect()
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
         .help("Find in transcript (⌘F)")
         .accessibilityLabel(showSearch ? "Close transcript search" : "Find in transcript")
     }
@@ -755,9 +747,8 @@ struct TranscriptView: View {
                     Spacer(minLength: 8 * interfaceZoom)
                     editingTools
                 }
-                .padding(.horizontal, 10 * interfaceZoom)
-                .padding(.vertical, 8 * interfaceZoom)
-                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 2 * interfaceZoom)
+                .padding(.vertical, 2 * interfaceZoom)
             }
 
             if confidenceReviewIsVisible, lowConfidenceCount > 0 {
