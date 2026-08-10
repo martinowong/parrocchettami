@@ -33,14 +33,11 @@ struct InputWorkspace: View {
                 recordingAction
             }
             .overlay {
-                GeometryReader { geometry in
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.10))
-                        .frame(width: 1)
-                        .frame(maxHeight: .infinity)
-                        .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-                }
-                .allowsHitTesting(false)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: 1)
+                    .frame(maxHeight: .infinity)
+                    .allowsHitTesting(false)
             }
 
             VStack(spacing: 0) {
@@ -115,7 +112,6 @@ struct InputWorkspace: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
                 .fixedSize()
-                .layoutPriority(1)
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!isReady || isTranscribing || recorder.isFinishingRecording)
                 .help("Start recording (⌘R)")
