@@ -17,6 +17,7 @@ A native macOS app for local, offline audio transcription using NVIDIA Parakeet 
 - **Persistent history** — recent transcriptions saved locally, reopen/export/delete
 - **Autosaved corrections** — edited text, rich text, language, format, and phrase grouping persist with each transcript
 - **Confidence review** — highlight words below 72% model confidence for quick correction
+- **Correctable speaker labels** — identify who spoke when on-device by choosing 2–4 speakers, then select transcript words to reassign or create a speaker
 - **Recoverable archive** — archive and restore transcripts without counting them against the configurable recent-history limit
 - **In-app updates** — Sparkle-powered update checks for new releases
 - **Fast & local** — Metal-accelerated on Apple Silicon, everything stays on your Mac
@@ -75,11 +76,12 @@ The app appears in your Dock with a custom icon. The status pill shows green "Re
 6. Or click **Cancel** during transcription to abort
 
 ### Edit a transcript
-1. In **Plain Text** mode, click the pencil icon to enter edit mode
+1. In **Markdown** or **Rich Text** mode, click the pencil icon to enter edit mode
 2. Make changes — undo is available while editing
-3. Corrections are autosaved after a short delay; the header shows saving state
-4. Use reset to restore the original model transcript
-5. Copy or export the edited version
+3. To correct speaker labels, select transcript words and use **Assign speaker**; choose an existing speaker, create a new one, or remove the assignment
+4. Corrections are autosaved after a short delay; the header shows saving state
+5. Use reset to restore the original model transcript and speaker labels
+6. Copy or export the edited version
 
 ### Review uncertain words
 1. Open a transcript that contains word timing and confidence data
@@ -95,6 +97,9 @@ Past transcriptions appear in the sidebar with a short text preview. Search chec
 
 ### Language selection
 Choose from 25 European languages in the header dropdown, or leave on **Auto-detect** to let the model decide.
+
+### Speaker labels
+In **Settings → Experimental**, enable **Identify speakers** and choose 2–4 people. The first use downloads roughly 25 MB of local diarization models. If a label is wrong, enter transcript edit mode before making text or formatting corrections, select the affected words, and use **Assign speaker**. Speaker corrections update Markdown, Rich Text, timestamped, and SRT output and persist in history.
 
 ## How It Works
 
@@ -122,6 +127,7 @@ The model loads into RAM for each transcription (Metal GPU-accelerated on Apple 
 │   │   ├── AudioRecorder.swift  # Mic capture, peak metering, pause/resume
 │   │   ├── AudioConverter.swift # Format conversion (afconvert, opusdec)
 │   │   ├── Transcriber.swift    # CLI orchestration, JSON parsing, cancel
+│   │   ├── SpeakerDiarization.swift # Local speaker-segment processing and word attribution
 │   │   ├── ProcessRunner.swift  # Subprocess runner with cancellation
 │   │   ├── AppUpdater.swift     # Sparkle in-app update integration
 │   │   ├── ModelInstaller.swift # Model download & checksum verification
@@ -150,6 +156,8 @@ make setup     # Download CLI + model
 make build     # Compile the Swift app
 make run       # Build & launch (env var → swift run)
 make clean     # Remove build artifacts + downloaded dependencies
+make test-diarization       # Run the real-audio speaker diarization regression fixtures
+make benchmark-diarization  # Sweep thresholds and report DER components
 ```
 
 ## Troubleshooting

@@ -47,6 +47,8 @@ struct ContentView: View {
     @AppStorage("historyRetentionLimit") private var historyRetentionLimit = 0
     @AppStorage("hasCompletedTutorialV1") private var hasCompletedTutorial = false
     @AppStorage("speakerDiarizationEnabled") private var speakerDiarizationEnabled = false
+    @AppStorage("speakerDiarizationExpectedCount") private var speakerDiarizationExpectedCount =
+        SpeakerCountPreference.defaultCount
     @AppStorage("defaultTranscriptionLanguage") private var defaultTranscriptionLanguage = ""
 
     @State private var selectedFile: URL?
@@ -555,6 +557,7 @@ struct ContentView: View {
         TranscriptView(
             result: Self.tutorialResult,
             originalText: Self.tutorialResult.text,
+            originalWords: Self.tutorialResult.words,
             title: "Interview.m4a",
             durationText: "1m 23s",
             languageName: "English",
@@ -565,6 +568,7 @@ struct ContentView: View {
             onSave: { _, _, _ in },
             onRename: { _ in },
             onPersistEdits: { _, _ in },
+            onPersistSpeakerAssignments: { _, _ in },
             onPresentationChange: { _, _ in },
             tutorialStep: tutorialStep
         )
@@ -651,6 +655,9 @@ struct ContentView: View {
         return TranscriptView(
             result: result,
             originalText: entry?.originalText ?? result.text,
+            originalWords: entry.map {
+                $0.originalWords.isEmpty ? $0.words : $0.originalWords
+            } ?? result.words,
             title: title,
             durationText: audioDuration.map(formattedDuration),
             languageName: entry?.languageName ?? currentTranscriptLanguageName,
@@ -664,6 +671,9 @@ struct ContentView: View {
             },
             onPersistEdits: { text, richTextData in
                 persistTranscriptEdits(id: entryID, text: text, richTextData: richTextData)
+            },
+            onPersistSpeakerAssignments: { text, words in
+                persistSpeakerAssignments(id: entryID, text: text, words: words)
             },
             onPresentationChange: { format, grouping in
                 persistPresentation(id: entryID, format: format, grouping: grouping)
@@ -1007,6 +1017,23 @@ struct ContentView: View {
         }
     }
 
+    private func persistSpeakerAssignments(
+        id: UUID?,
+        text: String,
+        words: [TimedWord]
+    ) {
+        guard let id,
+              let entry = history.entries.first(where: { $0.id == id }) else { return }
+        history.updateSpeakerAssignments(entry, text: text, words: words)
+        if currentHistoryEntryID == id {
+            transcriber.transcriptionResult = TranscriptionResult(
+                text: text,
+                words: words,
+                frameSec: entry.frameSec
+            )
+        }
+    }
+
     private func persistPresentation(id: UUID?, format: OutputFormat, grouping: Double) {
         guard let id,
               let entry = history.entries.first(where: { $0.id == id }) else { return }
@@ -1034,7 +1061,10 @@ struct ContentView: View {
                 let result = try await transcriber.transcribe(
                     fileURL: url,
                     language: selectedLanguage,
-                    diarizationEnabled: speakerDiarizationEnabled
+                    diarizationEnabled: speakerDiarizationEnabled,
+                    expectedSpeakerCount: SpeakerCountPreference.normalized(
+                        speakerDiarizationExpectedCount
+                    )
                 )
                 await MainActor.run {
                     transcriber.transcriptionResult = result

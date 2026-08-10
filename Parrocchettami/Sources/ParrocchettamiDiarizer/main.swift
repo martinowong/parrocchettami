@@ -31,6 +31,8 @@ private struct ParrocchettamiDiarizer {
             let inputURL = try value(after: "--input", in: arguments)
             let modelDirectory = try value(after: "--model-dir", in: arguments)
             let outputURL = try value(after: "--output", in: arguments)
+            let expectedSpeakerCount = optionalInt(after: "--speakers", in: arguments)
+            let clusteringThreshold = optionalDouble(after: "--threshold", in: arguments) ?? 0.8
 
             let modelDirectoryURL = URL(fileURLWithPath: modelDirectory, isDirectory: true)
             try FileManager.default.createDirectory(
@@ -40,12 +42,14 @@ private struct ParrocchettamiDiarizer {
 
             // A slightly more conservative clustering threshold reduces accidental
             // speaker merging on conversational recordings.
-            let manager = OfflineDiarizerManager(
-                config: OfflineDiarizerConfig(
-                    clusteringThreshold: 0.7,
-                    exclusiveSegments: true
-                )
+            var config = OfflineDiarizerConfig(
+                clusteringThreshold: clusteringThreshold,
+                exclusiveSegments: true
             )
+            if let expectedSpeakerCount {
+                config = config.withSpeakers(exactly: expectedSpeakerCount)
+            }
+            let manager = OfflineDiarizerManager(config: config)
             try await manager.prepareModels(directory: modelDirectoryURL)
             let result = try await manager.process(URL(fileURLWithPath: inputURL))
 
@@ -74,5 +78,21 @@ private struct ParrocchettamiDiarizer {
             throw HelperError.missingArgument(flag)
         }
         return arguments[index + 1]
+    }
+
+    private static func optionalInt(after flag: String, in arguments: [String]) -> Int? {
+        guard let index = arguments.firstIndex(of: flag),
+              arguments.indices.contains(index + 1) else {
+            return nil
+        }
+        return Int(arguments[index + 1])
+    }
+
+    private static func optionalDouble(after flag: String, in arguments: [String]) -> Double? {
+        guard let index = arguments.firstIndex(of: flag),
+              arguments.indices.contains(index + 1) else {
+            return nil
+        }
+        return Double(arguments[index + 1])
     }
 }

@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PACKAGE_DIR="$SCRIPT_DIR/Parrocchettami"
-DIST_DIR="$SCRIPT_DIR/dist"
+DIST_DIR="${PARROCCHETTAMI_DIST_DIR:-$SCRIPT_DIR/dist}"
 VERSION="${1:-1.0.0}"
 APP_NAME="Parrocchettami"
 PARAKEET_VERSION="v0.5.0"

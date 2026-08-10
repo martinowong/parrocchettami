@@ -3,6 +3,8 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage("historyRetentionLimit") private var historyRetentionLimit = 0
     @AppStorage("speakerDiarizationEnabled") private var speakerDiarizationEnabled = false
+    @AppStorage("speakerDiarizationExpectedCount") private var speakerDiarizationExpectedCount =
+        SpeakerCountPreference.defaultCount
     @AppStorage("defaultTranscriptionLanguage") private var defaultTranscriptionLanguage = ""
     @EnvironmentObject private var appUpdater: AppUpdater
 
@@ -42,7 +44,14 @@ struct SettingsView: View {
                 Section("Experimental") {
                     Toggle("Identify speakers", isOn: $speakerDiarizationEnabled)
 
-                    Text("Adds Speaker 1, Speaker 2, and similar labels after transcription. The first use downloads approximately 25 MB; audio remains on this Mac.")
+                    Picker("Number of speakers", selection: speakerCountSelection) {
+                        ForEach(SpeakerCountPreference.supportedCounts, id: \.self) { count in
+                            Text("\(count) speakers").tag(count)
+                        }
+                    }
+                    .disabled(!speakerDiarizationEnabled)
+
+                    Text("Choose how many people are speaking for reliable separation. The first use downloads approximately 25 MB; audio remains on this Mac.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -88,5 +97,12 @@ struct SettingsView: View {
             return shortVersion
         }
         return "\(shortVersion) (\(build))"
+    }
+
+    private var speakerCountSelection: Binding<Int> {
+        Binding(
+            get: { SpeakerCountPreference.normalized(speakerDiarizationExpectedCount) },
+            set: { speakerDiarizationExpectedCount = $0 }
+        )
     }
 }

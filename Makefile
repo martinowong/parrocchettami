@@ -1,4 +1,4 @@
-.PHONY: setup run build clean
+.PHONY: setup run build clean test-diarization benchmark-diarization
 
 PROJECT_DIR := $(CURDIR)
 APP_DIR := $(PROJECT_DIR)/Parrocchettami
@@ -15,3 +15,9 @@ run:
 clean:
 	cd $(APP_DIR) && swift package clean
 	rm -rf $(PROJECT_DIR)/bin $(PROJECT_DIR)/models
+
+test-diarization:
+	$(PROJECT_DIR)/scripts/test-diarization-fixture.sh
+
+benchmark-diarization:
+	python3 $(PROJECT_DIR)/scripts/benchmark-diarization.py

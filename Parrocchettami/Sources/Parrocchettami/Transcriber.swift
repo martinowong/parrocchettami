@@ -84,7 +84,8 @@ class Transcriber: ObservableObject {
     func transcribe(
         fileURL: URL,
         language: String = "",
-        diarizationEnabled: Bool = false
+        diarizationEnabled: Bool = false,
+        expectedSpeakerCount: Int? = nil
     ) async throws -> TranscriptionResult {
         let acquiredTranscriptionSlot = transcriptionLock.withLock { () -> Bool in
             guard !transcriptionInProgress else { return false }
@@ -253,7 +254,8 @@ class Transcriber: ObservableObject {
                 do {
                     let segments = try await speakerDiarization.diarize(
                         audioURL: wavFile,
-                        workingDirectory: tempDir
+                        workingDirectory: tempDir,
+                        expectedSpeakerCount: expectedSpeakerCount
                     )
                     result = result.assigningSpeakers(from: segments)
                     let speakerCount = Set(segments.map(\.speaker)).count
@@ -729,7 +731,7 @@ struct TranscriptionResult {
     let frameSec: Double
 }
 
-struct TimedWord: Codable {
+struct TimedWord: Codable, Equatable {
     let w: String
     let start: Double
     let end: Double

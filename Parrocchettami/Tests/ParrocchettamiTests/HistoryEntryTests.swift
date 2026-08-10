@@ -48,6 +48,7 @@ final class HistoryEntryTests: XCTestCase {
         XCTAssertEqual(decoded.fileName, "sample.wav")
         XCTAssertEqual(decoded.text, "Hello")
         XCTAssertEqual(decoded.words.first?.w, "Hello")
+        XCTAssertEqual(decoded.originalWords.first?.w, "Hello")
         XCTAssertEqual(decoded.frameSec, 0.08)
         XCTAssertEqual(decoded.date, entry.date)
         XCTAssertEqual(decoded.audioDuration, 12.5)
@@ -93,6 +94,27 @@ final class HistoryEntryTests: XCTestCase {
         XCTAssertEqual(decoded.originalText, "Legacy transcript")
         XCTAssertEqual(decoded.outputFormat, .markdown)
         XCTAssertNil(decoded.words.first?.speaker)
+        XCTAssertEqual(decoded.originalWords, decoded.words)
+    }
+
+    func testHistoryEntryRepairsEmptyOriginalWordsFromEarlySpeakerEditorBuilds() throws {
+        let json = """
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "fileName": "legacy.wav",
+          "text": "Legacy transcript",
+          "words": [
+            { "w": "Legacy", "start": 0.0, "end": 0.4, "conf": 0.9 }
+          ],
+          "originalWords": [],
+          "frameSec": 0.08,
+          "date": 1700000000
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(HistoryEntry.self, from: Data(json.utf8))
+
+        XCTAssertEqual(decoded.originalWords, decoded.words)
     }
 
     func testRenameOnlyChangesTheTargetEntry() throws {
@@ -136,6 +158,42 @@ final class HistoryEntryTests: XCTestCase {
         XCTAssertEqual(reloaded?.grouping, 0.8)
         XCTAssertEqual(reloaded?.richTextData, Data([1, 2, 3]))
         XCTAssertEqual(reloaded?.sourceFileName, "meeting.wav")
+    }
+
+    func testSpeakerAssignmentsPersistWithoutChangingOriginalWords() throws {
+        let storageURL = temporaryHistoryURL()
+        defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
+        let manager = HistoryManager(storageURL: storageURL)
+        let originalWords = [
+            TimedWord(w: "Hello", start: 0, end: 0.3, conf: 0.9, speaker: 1),
+            TimedWord(w: "there", start: 0.3, end: 0.6, conf: 0.9, speaker: 1),
+        ]
+        let entry = manager.add(
+            from: TranscriptionResult(
+                text: "**Speaker 1:** Hello there",
+                words: originalWords,
+                frameSec: 0.08
+            ),
+            fileName: "Interview"
+        )
+        let reassignedWords = [originalWords[0], TimedWord(
+            w: "there",
+            start: 0.3,
+            end: 0.6,
+            conf: 0.9,
+            speaker: 2
+        )]
+
+        manager.updateSpeakerAssignments(
+            entry,
+            text: "**Speaker 1:** Hello\n\n**Speaker 2:** there",
+            words: reassignedWords
+        )
+
+        let reloaded = HistoryManager(storageURL: storageURL).entries.first
+        XCTAssertEqual(reloaded?.words.map(\.speaker), [1, 2])
+        XCTAssertEqual(reloaded?.originalWords.map(\.speaker), [1, 1])
+        XCTAssertEqual(reloaded?.text, "**Speaker 1:** Hello\n\n**Speaker 2:** there")
     }
 
     func testArchiveCanBeRestored() throws {

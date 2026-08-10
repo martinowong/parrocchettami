@@ -6,6 +6,7 @@ struct TranscriptView: View {
 
     let result: TranscriptionResult
     let originalText: String
+    let originalWords: [TimedWord]
     let title: String
     let durationText: String?
     let languageName: String
@@ -16,6 +17,7 @@ struct TranscriptView: View {
     let onSave: (String, OutputFormat, Data?) -> Void
     let onRename: (String) -> Void
     let onPersistEdits: (String, Data?) -> Void
+    let onPersistSpeakerAssignments: (String, [TimedWord]) -> Void
     let onPresentationChange: (OutputFormat, Double) -> Void
     var tutorialStep: TutorialStep? = nil
 
@@ -31,6 +33,7 @@ struct TranscriptView: View {
     @State private var canUndo = false
     @State private var pendingRichTextAction: RichTextAction?
     @State private var editorSelection = NSRange(location: 0, length: 0)
+    @State private var speakerWords: [TimedWord] = []
     @State private var richTextData: Data?
     @State private var isRenamingTitle = false
     @State private var titleDraft = ""
@@ -51,7 +54,12 @@ struct TranscriptView: View {
     }
 
     private var formattedText: String {
-        result.formatted(as: outputFormat, grouping: grouping)
+        TranscriptionResult(
+            text: editedText.isEmpty ? result.text : editedText,
+            words: activeSpeakerWords,
+            frameSec: result.frameSec
+        )
+        .formatted(as: outputFormat, grouping: grouping)
     }
 
     private var isEditableFormat: Bool {
@@ -75,7 +83,42 @@ struct TranscriptView: View {
     }
 
     private var speakerCount: Int {
-        Set(result.words.compactMap(\.speaker)).count
+        Set(activeSpeakerWords.compactMap(\.speaker)).count
+    }
+
+    private var activeSpeakerWords: [TimedWord] {
+        if !speakerWords.isEmpty { return speakerWords }
+        if !result.words.isEmpty { return result.words }
+        return originalWords
+    }
+
+    private var speakerLayoutIsIntact: Bool {
+        richTextData == nil && editedText == SpeakerAssignmentEditing.canonicalText(
+            words: activeSpeakerWords,
+            fallback: result.text,
+            markdown: outputFormat == .markdown
+        )
+    }
+
+    private var selectedSpeakerWordIndices: [Int] {
+        guard speakerLayoutIsIntact else { return [] }
+        return SpeakerAssignmentEditing.selectedWordIndices(
+            in: editedText,
+            selection: editorSelection,
+            words: activeSpeakerWords
+        )
+    }
+
+    private var selectedSpeakerIDs: Set<Int> {
+        Set(selectedSpeakerWordIndices.compactMap { activeSpeakerWords[$0].speaker })
+    }
+
+    private var availableSpeakerIDs: [Int] {
+        Array(Set(activeSpeakerWords.compactMap(\.speaker))).sorted()
+    }
+
+    private var nextSpeakerID: Int {
+        (activeSpeakerWords.compactMap(\.speaker).max() ?? 0) + 1
     }
 
     private var confidenceReviewIsVisible: Bool {
@@ -113,6 +156,7 @@ struct TranscriptView: View {
             }
         }
         .onAppear {
+            speakerWords = result.words
             markdownDraft = result.text
             richTextDraft = TranscriptDraftPreservation.richTextString(
                 from: initialRichTextData,
@@ -128,7 +172,7 @@ struct TranscriptView: View {
             titleDraft = title
             lastSavedText = editedText
             lastSavedRichTextData = richTextData
-            hasEdits = editedText != originalText || initialRichTextData != nil
+            refreshHasEdits()
             updateSearchNavigation()
             refreshRenderedTranscript()
         }
@@ -158,13 +202,13 @@ struct TranscriptView: View {
             } else if outputFormat == .rtf {
                 richTextDraft = new
             }
-            hasEdits = new != originalText || richTextData != nil
+            refreshHasEdits()
             scheduleAutosave()
             updateSearchNavigation()
             refreshRenderedTranscript()
         }
         .onChange(of: richTextData) { _, _ in
-            hasEdits = editedText != originalText || richTextData != nil
+            refreshHasEdits()
             refreshRenderedTranscript()
         }
         .onChange(of: showConfidenceReview) { _, isShown in
@@ -280,7 +324,8 @@ struct TranscriptView: View {
                                 initialRTFData: richTextData ?? initialRichTextData,
                                 showsConfidenceReview: confidenceReviewIsVisible,
                                 currentConfidenceIssueIndex: currentConfidenceIssueIndex,
-                                confidenceWords: result.words,
+                                confidenceWords: activeSpeakerWords,
+                                speakerAssignmentFallbackText: result.text,
                                 onFormattingChange: {
                                     hasEdits = true
                                     scheduleAutosave()
@@ -288,6 +333,9 @@ struct TranscriptView: View {
                                 onRichTextChange: {
                                     richTextData = $0
                                     scheduleAutosave()
+                                },
+                                onSpeakerAssignmentChange: { text, words in
+                                    applyPersistedSpeakerAssignment(text: text, words: words)
                                 }
                             )
                                 .focused($isFocused)
@@ -741,6 +789,91 @@ struct TranscriptView: View {
         }
     }
 
+    private var speakerAssignmentMenu: some View {
+        Menu {
+            Button(action: {}) {
+                Label(speakerAssignmentPrompt, systemImage: "info.circle")
+            }
+            .disabled(true)
+
+            Divider()
+
+            ForEach(availableSpeakerIDs, id: \.self) { speakerID in
+                Button {
+                    assignSelectedText(to: speakerID)
+                } label: {
+                    if selectedSpeakerIDs == [speakerID] {
+                        Label("Speaker \(speakerID)", systemImage: "checkmark")
+                    } else {
+                        Text("Speaker \(speakerID)")
+                    }
+                }
+                .disabled(speakerActionsUnavailable)
+            }
+
+            if !availableSpeakerIDs.isEmpty {
+                Divider()
+            }
+
+            Button {
+                assignSelectedText(to: nextSpeakerID)
+            } label: {
+                Label("Create Speaker \(nextSpeakerID)", systemImage: "person.badge.plus")
+            }
+            .disabled(speakerActionsUnavailable)
+
+            Button {
+                assignSelectedText(to: nil)
+            } label: {
+                Label("Remove Speaker Assignment", systemImage: "person.crop.circle.badge.minus")
+            }
+            .disabled(speakerActionsUnavailable)
+        } label: {
+            Label(speakerAssignmentLabel, systemImage: "person.2")
+                .font(.system(size: 12 * interfaceZoom, weight: .medium))
+        }
+        .modifier(AdaptiveGlassButtonStyle())
+        .fixedSize()
+        .help(speakerAssignmentHelp)
+        .accessibilityLabel("Assign selected text to a speaker")
+        .accessibilityValue("\(selectedSpeakerWordIndices.count) selected words")
+        .accessibilityHint(speakerAssignmentHelp)
+    }
+
+    private var speakerAssignmentLabel: String {
+        if selectedSpeakerIDs.count == 1, let speaker = selectedSpeakerIDs.first {
+            return "Speaker \(speaker)"
+        }
+        return "Assign speaker"
+    }
+
+    private var speakerAssignmentHelp: String {
+        if !speakerLayoutIsIntact {
+            return "Reset transcript edits before changing speaker assignments"
+        }
+        if editorSelection.length == 0 {
+            return "Select transcript words, then choose their speaker"
+        }
+        if selectedSpeakerWordIndices.isEmpty {
+            return "The selection does not contain timed transcript words"
+        }
+        return "Assign the selected words to a speaker"
+    }
+
+    private var speakerAssignmentPrompt: String {
+        if activeSpeakerWords.isEmpty {
+            return "This transcript has no word timings"
+        }
+        if !speakerLayoutIsIntact {
+            return "Reset transcript edits before assigning speakers"
+        }
+        return "Applies to the selected transcript words"
+    }
+
+    private var speakerActionsUnavailable: Bool {
+        activeSpeakerWords.isEmpty || !speakerLayoutIsIntact
+    }
+
     private var documentContextTools: some View {
         VStack(alignment: .leading, spacing: 8 * interfaceZoom) {
             if isEditing {
@@ -755,14 +888,43 @@ struct TranscriptView: View {
 
                     Spacer(minLength: 8 * interfaceZoom)
                     editingTools
+                        .layoutPriority(1)
                 }
                 .padding(.horizontal, 2 * interfaceZoom)
                 .padding(.vertical, 2 * interfaceZoom)
+
+                speakerCorrectionBar
             }
 
             if confidenceReviewIsVisible, lowConfidenceCount > 0 {
                 confidenceReviewBar
             }
+        }
+    }
+
+    private var speakerCorrectionBar: some View {
+        HStack(spacing: 10 * interfaceZoom) {
+            Label("Speaker correction", systemImage: "person.2")
+                .font(.system(size: 12 * interfaceZoom, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Text(speakerLayoutIsIntact
+                 ? "Select transcript words, then assign their speaker."
+                 : "Reset transcript edits before changing speaker assignments.")
+                .font(.system(size: 11 * interfaceZoom))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8 * interfaceZoom)
+
+            speakerAssignmentMenu
+        }
+        .padding(.horizontal, 10 * interfaceZoom)
+        .padding(.vertical, 8 * interfaceZoom)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.accentColor.opacity(0.16), lineWidth: 1)
         }
     }
 
@@ -991,7 +1153,7 @@ struct TranscriptView: View {
             richTextDraft: richTextDraft,
             currentText: preservedDraft.text
         )
-        hasEdits = editedText != originalText || richTextData != nil
+        refreshHasEdits()
         canUndo = false
         onPresentationChange(newFormat, grouping)
         updateSearchNavigation(resetPosition: true)
@@ -1039,13 +1201,52 @@ struct TranscriptView: View {
         pendingRichTextAction = .undo
     }
 
+    private func assignSelectedText(to speaker: Int?) {
+        guard !speakerActionsUnavailable else { return }
+        pendingRichTextAction = .assignSelectedTextToSpeaker(speaker)
+    }
+
+    private func applyPersistedSpeakerAssignment(text: String, words: [TimedWord]) {
+        editedText = text
+        speakerWords = words
+        if outputFormat == .markdown {
+            markdownDraft = text
+        } else if outputFormat == .rtf {
+            richTextDraft = text
+        }
+        richTextData = nil
+        lastSavedText = text
+        lastSavedRichTextData = nil
+        onPersistSpeakerAssignments(text, words)
+        refreshHasEdits()
+        updateSearchNavigation()
+        refreshRenderedTranscript()
+    }
+
     private func resetEdits() {
         let resetText = outputFormat == .rtf
-            ? result.formatted(as: .rtf, grouping: grouping)
+            ? TranscriptionResult(
+                text: originalText,
+                words: originalWords,
+                frameSec: result.frameSec
+            ).formatted(as: .rtf, grouping: grouping)
             : originalText
-        pendingRichTextAction = .replaceAll(resetText)
+        if activeSpeakerWords != originalWords {
+            pendingRichTextAction = .assignSpeaker(
+                SpeakerTextAssignment(
+                    previousText: editedText,
+                    replacementText: resetText,
+                    previousSelection: editorSelection,
+                    replacementSelection: NSRange(location: resetText.utf16.count, length: 0),
+                    previousWords: activeSpeakerWords,
+                    replacementWords: originalWords
+                )
+            )
+        } else {
+            pendingRichTextAction = .replaceAll(resetText)
+        }
         richTextData = nil
-        hasEdits = editedText != resetText
+        refreshHasEdits()
     }
 
     private func copyTranscript() {
@@ -1075,6 +1276,12 @@ struct TranscriptView: View {
         lastSavedText = editedText
         lastSavedRichTextData = richTextData
         isSaving = false
+    }
+
+    private func refreshHasEdits() {
+        hasEdits = editedText != originalText
+            || richTextData != nil
+            || activeSpeakerWords != originalWords
     }
 
     private func refreshRenderedTranscript() {

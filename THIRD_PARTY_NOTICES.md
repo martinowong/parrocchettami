@@ -101,3 +101,32 @@ https://creativecommons.org/licenses/by/4.0/
 
 Parrocchettami does not claim endorsement by pyannoteAI, FluidInference, or
 the original model authors.
+
+## VoxConverse diarization test fixtures
+
+Dataset mirror:
+https://huggingface.co/datasets/ggfox00000/dia-voxconverse-test
+
+Original dataset:
+https://www.robots.ox.ac.uk/~vgg/data/voxconverse/
+
+The `euqef`, `fuzfh`, and `msbyq` WAV/RTTM pairs under `test-assets/audio`
+are used only as local regression fixtures. The dataset mirror identifies
+them as VoxConverse-derived, expert-annotated data licensed under Creative
+Commons Attribution 4.0 International (CC BY 4.0):
+
+https://creativecommons.org/licenses/by/4.0/
+
+Parrocchettami does not claim endorsement by the VoxConverse authors or the
+dataset mirror maintainer.
+
+## pyannote.audio tutorial diarization fixture
+
+Source:
+https://github.com/pyannote/pyannote-audio/tree/develop/tutorials/assets
+
+The `pyannote-diarization-sample` WAV/RTTM pair under `test-assets/audio` is
+published as tutorial material in the MIT-licensed pyannote.audio repository.
+Copyright belongs to the pyannote.audio authors and contributors.
+
+https://opensource.org/license/mit

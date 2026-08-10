@@ -6,6 +6,15 @@ struct SpeakerSegment: Codable, Equatable {
     let end: Double
 }
 
+enum SpeakerCountPreference {
+    static let defaultCount = 2
+    static let supportedCounts = [2, 3, 4]
+
+    static func normalized(_ count: Int) -> Int {
+        supportedCounts.contains(count) ? count : defaultCount
+    }
+}
+
 private struct DiarizationHelperSegment: Codable {
     let speakerID: String
     let start: Double
@@ -48,7 +57,11 @@ final class SpeakerDiarizationService {
         self.modelsDirectoryProvider = modelsDirectoryProvider
     }
 
-    func diarize(audioURL: URL, workingDirectory: URL) async throws -> [SpeakerSegment] {
+    func diarize(
+        audioURL: URL,
+        workingDirectory: URL,
+        expectedSpeakerCount: Int? = nil
+    ) async throws -> [SpeakerSegment] {
         guard let helperURL = helperURLProvider() else {
             throw SpeakerDiarizationError.helperUnavailable
         }
@@ -64,13 +77,18 @@ final class SpeakerDiarizationService {
         environment["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
         environment["TMPDIR"] = FileManager.default.temporaryDirectory.path
 
+        var arguments = [
+            "--input", audioURL.path,
+            "--model-dir", modelsDirectory.path,
+            "--output", outputURL.path,
+        ]
+        if let expectedSpeakerCount, expectedSpeakerCount > 0 {
+            arguments += ["--speakers", String(expectedSpeakerCount)]
+        }
+
         let output = try await processRunner.run(
             executableURL: helperURL,
-            arguments: [
-                "--input", audioURL.path,
-                "--model-dir", modelsDirectory.path,
-                "--output", outputURL.path,
-            ],
+            arguments: arguments,
             environment: environment
         )
         guard output.terminationStatus == 0 else {

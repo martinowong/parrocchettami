@@ -255,7 +255,7 @@ If you obtain a Developer ID, sign everything under one team identity and remove
 
 ## Known Limitations
 
-- **No speaker diarization** — Parakeet TDT is ASR only, not speaker identification
+- **Experimental speaker diarization** — the optional FluidAudio helper requires the user to choose 2–4 speakers; Parakeet TDT itself remains ASR-only
 - **No real-time transcription** — processes whole files (not streaming). `parakeet.cpp` supports streaming but not yet integrated.
 - **Single model** — hardcoded to `tdt-0.6b-v3-q5_k.gguf`. Changing models requires updating `modelSearchPaths()` in `Transcriber.swift` and `setup.sh`
 - **Sendable warnings** — `Transcriber.swift` has Swift 6 concurrency warnings around `outputBuffer` mutation in pipe handlers (safe in practice, needs `@Sendable` annotation for Swift 6)

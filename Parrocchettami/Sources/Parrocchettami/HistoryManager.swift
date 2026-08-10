@@ -5,7 +5,8 @@ struct HistoryEntry: Identifiable, Codable {
     var fileName: String
     var text: String
     let originalText: String
-    let words: [TimedWord]
+    var words: [TimedWord]
+    let originalWords: [TimedWord]
     let frameSec: Double
     let date: Date
     let audioDuration: TimeInterval?
@@ -23,6 +24,7 @@ struct HistoryEntry: Identifiable, Codable {
         text: String,
         originalText: String? = nil,
         words: [TimedWord],
+        originalWords: [TimedWord]? = nil,
         frameSec: Double,
         date: Date,
         audioDuration: TimeInterval?,
@@ -39,6 +41,7 @@ struct HistoryEntry: Identifiable, Codable {
         self.text = text
         self.originalText = originalText ?? text
         self.words = words
+        self.originalWords = originalWords ?? words
         self.frameSec = frameSec
         self.date = date
         self.audioDuration = audioDuration
@@ -57,6 +60,7 @@ struct HistoryEntry: Identifiable, Codable {
         case text
         case originalText
         case words
+        case originalWords
         case frameSec
         case date
         case audioDuration
@@ -76,6 +80,15 @@ struct HistoryEntry: Identifiable, Codable {
         text = try container.decode(String.self, forKey: .text)
         originalText = try container.decodeIfPresent(String.self, forKey: .originalText) ?? text
         words = try container.decode([TimedWord].self, forKey: .words)
+        let decodedOriginalWords = try container.decodeIfPresent(
+            [TimedWord].self,
+            forKey: .originalWords
+        )
+        if let decodedOriginalWords, !decodedOriginalWords.isEmpty {
+            originalWords = decodedOriginalWords
+        } else {
+            originalWords = words
+        }
         frameSec = try container.decode(Double.self, forKey: .frameSec)
         date = try container.decode(Date.self, forKey: .date)
         audioDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .audioDuration)
@@ -239,6 +252,20 @@ class HistoryManager: ObservableObject {
         var updatedEntries = entries
         updatedEntries[index].text = text
         updatedEntries[index].richTextData = richTextData
+        entries = updatedEntries
+        save()
+    }
+
+    func updateSpeakerAssignments(
+        _ entry: HistoryEntry,
+        text: String,
+        words: [TimedWord]
+    ) {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+        var updatedEntries = entries
+        updatedEntries[index].text = text
+        updatedEntries[index].words = words
+        updatedEntries[index].richTextData = nil
         entries = updatedEntries
         save()
     }

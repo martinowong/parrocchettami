@@ -8,6 +8,8 @@ enum RichTextAction: Equatable {
     case resetFormatting
     case undo
     case replaceAll(String)
+    case assignSelectedTextToSpeaker(Int?)
+    case assignSpeaker(SpeakerTextAssignment)
 }
 
 struct RichTextEditor: NSViewRepresentable {
@@ -25,8 +27,10 @@ struct RichTextEditor: NSViewRepresentable {
     let showsConfidenceReview: Bool
     let currentConfidenceIssueIndex: Int?
     let confidenceWords: [TimedWord]
+    let speakerAssignmentFallbackText: String
     let onFormattingChange: () -> Void
     let onRichTextChange: (Data) -> Void
+    let onSpeakerAssignmentChange: (String, [TimedWord]) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -161,11 +165,28 @@ struct RichTextEditor: NSViewRepresentable {
             if range.length > 0 {
                 lastSelectedRange = range
             }
-            if parent.selectedRange != range {
+            let textViewHasFocus = textView.window?.firstResponder === textView
+            let reportedRange = Self.selectionForSpeakerActions(
+                current: range,
+                textViewHasFocus: textViewHasFocus,
+                lastNonEmpty: lastSelectedRange
+            )
+            if parent.selectedRange != reportedRange {
                 DispatchQueue.main.async {
-                    self.parent.selectedRange = range
+                    self.parent.selectedRange = reportedRange
                 }
             }
+        }
+
+        static func selectionForSpeakerActions(
+            current: NSRange,
+            textViewHasFocus: Bool,
+            lastNonEmpty: NSRange
+        ) -> NSRange {
+            guard current.length == 0,
+                  !textViewHasFocus,
+                  lastNonEmpty.location != NSNotFound else { return current }
+            return lastNonEmpty
         }
 
         func configureParagraphStyle(for textView: NSTextView) {
@@ -211,6 +232,16 @@ struct RichTextEditor: NSViewRepresentable {
                 return
             }
 
+            if case let .assignSpeaker(assignment) = action {
+                applySpeakerAssignment(assignment, to: textView)
+                return
+            }
+
+            if case let .assignSelectedTextToSpeaker(speaker) = action {
+                assignSelectedText(to: speaker, in: textView)
+                return
+            }
+
             if action == .resetFormatting {
                 applyDefaultAttributes(to: textView)
                 scheduleRichTextPublication(from: textView)
@@ -249,6 +280,10 @@ struct RichTextEditor: NSViewRepresentable {
             case .undo:
                 break
             case .replaceAll(_):
+                break
+            case .assignSpeaker(_):
+                break
+            case .assignSelectedTextToSpeaker(_):
                 break
             }
 
@@ -296,7 +331,8 @@ struct RichTextEditor: NSViewRepresentable {
                 style = .bold
             case .italic:
                 style = .italic
-            case .underline, .resetFormatting, .undo, .replaceAll(_):
+            case .underline, .resetFormatting, .undo, .replaceAll(_),
+                 .assignSpeaker(_), .assignSelectedTextToSpeaker(_):
                 return
             }
 
@@ -328,6 +364,97 @@ struct RichTextEditor: NSViewRepresentable {
             publishUndoAvailability(from: textView)
             DispatchQueue.main.async {
                 textView.window?.makeFirstResponder(textView)
+            }
+        }
+
+        private func applySpeakerAssignment(
+            _ assignment: SpeakerTextAssignment,
+            to textView: NSTextView
+        ) {
+            let undoManager = textView.undoManager
+            undoManager?.beginUndoGrouping()
+            textView.insertText(
+                assignment.replacementText,
+                replacementRange: NSRange(location: 0, length: textView.string.utf16.count)
+            )
+            if parent.allowsRichText {
+                applyDefaultAttributes(to: textView)
+                scheduleRichTextPublication(from: textView)
+            }
+            textView.setSelectedRange(assignment.replacementSelection)
+            parent.onSpeakerAssignmentChange(
+                assignment.replacementText,
+                assignment.replacementWords
+            )
+            registerSpeakerAssignmentUndo(
+                restoreText: assignment.previousText,
+                restoreWords: assignment.previousWords,
+                inverseText: assignment.replacementText,
+                inverseWords: assignment.replacementWords,
+                in: textView
+            )
+            undoManager?.setActionName("Assign Speaker")
+            undoManager?.endUndoGrouping()
+            publishUndoAvailability(from: textView)
+            DispatchQueue.main.async {
+                textView.window?.makeFirstResponder(textView)
+                textView.scrollRangeToVisible(assignment.replacementSelection)
+            }
+        }
+
+        private func assignSelectedText(to speaker: Int?, in textView: NSTextView) {
+            guard !parent.allowsRichText || !Self.hasCustomFormatting(in: textView) else {
+                NSSound.beep()
+                return
+            }
+            let liveSelection = textView.selectedRange()
+            let selection = liveSelection.length > 0 ? liveSelection : lastSelectedRange
+            guard let assignment = SpeakerAssignmentEditing.assigning(
+                speaker: speaker,
+                to: selection,
+                in: textView.string,
+                words: parent.confidenceWords,
+                fallback: parent.speakerAssignmentFallbackText,
+                markdown: !parent.allowsRichText
+            ) else {
+                NSSound.beep()
+                return
+            }
+            applySpeakerAssignment(assignment, to: textView)
+        }
+
+        static func hasCustomFormatting(in textView: NSTextView) -> Bool {
+            guard let storage = textView.textStorage, storage.length > 0 else { return false }
+            let range = NSRange(location: 0, length: storage.length)
+            var found = false
+            storage.enumerateAttributes(in: range) { attributes, _, stop in
+                let traits = (attributes[.font] as? NSFont)?.fontDescriptor.symbolicTraits ?? []
+                let underline = attributes[.underlineStyle] as? Int ?? 0
+                if !traits.intersection([.bold, .italic]).isEmpty || underline != 0 {
+                    found = true
+                    stop.pointee = true
+                }
+            }
+            return found
+        }
+
+        private func registerSpeakerAssignmentUndo(
+            restoreText: String,
+            restoreWords: [TimedWord],
+            inverseText: String,
+            inverseWords: [TimedWord],
+            in textView: NSTextView
+        ) {
+            textView.undoManager?.registerUndo(withTarget: self) { [weak textView] coordinator in
+                coordinator.parent.onSpeakerAssignmentChange(restoreText, restoreWords)
+                guard let textView else { return }
+                coordinator.registerSpeakerAssignmentUndo(
+                    restoreText: inverseText,
+                    restoreWords: inverseWords,
+                    inverseText: restoreText,
+                    inverseWords: restoreWords,
+                    in: textView
+                )
             }
         }
 
