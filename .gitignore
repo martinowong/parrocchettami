@@ -4,10 +4,22 @@
 .build/
 Parrocchettami/.build/
 DerivedData/
+__pycache__/
+
+# Local agent tooling and design-review artifacts
+.agents/
+.codex/
+design-audit/
+design-qa.md
+script/
+skills-lock.json
 
 # Local runtime dependencies downloaded by setup.sh
 bin/
 models/
+
+# Licensed ASR fixtures downloaded by scripts/setup-transcription-fixtures.py
+test-assets/asr/downloads/
 
 # Generated release artifacts
 dist/
