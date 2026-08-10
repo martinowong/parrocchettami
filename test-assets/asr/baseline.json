@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-08-10",
+  "cliVersion": "parakeet-cli 0.5.0",
+  "modelFile": "tdt-0.6b-v3-q5_k.gguf",
+  "modelSHA256": "5ebd1d55609b5ad9dac1c457eeb87a9904f199d6fbbb738453182d010646c2e4",
+  "casesPerMode": 15,
+  "audioSecondsPerMode": 215.895,
+  "results": {
+    "known": {
+      "pooledWER": 0.0890909090909091,
+      "pooledCER": 0.021112464474218433,
+      "languages": {
+        "en": { "pooledWER": 0.015384615384615385, "pooledCER": 0.0033003300330033004 },
+        "it": { "pooledWER": 0.2627118644067797, "pooledCER": 0.04580152671755725 },
+        "fr": { "pooledWER": 0.04827586206896552, "pooledCER": 0.01579778830963665 },
+        "de": { "pooledWER": 0.059322033898305086, "pooledCER": 0.02197802197802198 },
+        "es": { "pooledWER": 0.028846153846153848, "pooledCER": 0.010940919037199124 }
+      }
+    },
+    "auto": {
+      "pooledWER": 0.0890909090909091,
+      "pooledCER": 0.021112464474218433,
+      "languages": {
+        "en": { "pooledWER": 0.015384615384615385, "pooledCER": 0.0033003300330033004 },
+        "it": { "pooledWER": 0.2627118644067797, "pooledCER": 0.04580152671755725 },
+        "fr": { "pooledWER": 0.04827586206896552, "pooledCER": 0.01579778830963665 },
+        "de": { "pooledWER": 0.059322033898305086, "pooledCER": 0.02197802197802198 },
+        "es": { "pooledWER": 0.028846153846153848, "pooledCER": 0.010940919037199124 }
+      }
+    }
+  }
+}

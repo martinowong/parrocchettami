@@ -1,0 +1,197 @@
+{
+  "schemaVersion": 1,
+  "sources": [
+    {
+      "id": "openslr/librispeech_asr",
+      "homepage": "https://huggingface.co/datasets/openslr/librispeech_asr",
+      "license": "CC-BY-4.0"
+    },
+    {
+      "id": "facebook/multilingual_librispeech",
+      "homepage": "https://huggingface.co/datasets/facebook/multilingual_librispeech",
+      "license": "CC-BY-4.0"
+    }
+  ],
+  "cases": [
+    {
+      "id": "librispeech-en-0000",
+      "dataset": "openslr/librispeech_asr",
+      "config": "clean",
+      "split": "test",
+      "rowIndex": 0,
+      "sourceID": "6930-75918-0000",
+      "language": "en",
+      "extension": "flac",
+      "reference": "CONCORD RETURNED TO ITS PLACE AMIDST THE TENTS",
+      "sha256": "9b49400bd0f15982c9c0a4dbbeafc67e90a65939c3cfd908d7804b8ffc1e5fdf"
+    },
+    {
+      "id": "librispeech-en-0500",
+      "dataset": "openslr/librispeech_asr",
+      "config": "clean",
+      "split": "test",
+      "rowIndex": 500,
+      "sourceID": "2961-960-0003",
+      "language": "en",
+      "extension": "flac",
+      "reference": "THEY WERE ABSORBED IN HIS THEOLOGY AND WERE UNDER THE DOMINION OF HIS NAME WHILE THAT WHICH WAS TRULY GREAT AND TRULY CHARACTERISTIC IN HIM HIS EFFORT TO REALIZE AND CONNECT ABSTRACTIONS WAS NOT UNDERSTOOD BY THEM AT ALL",
+      "sha256": "cd7bbbf64c7f2604983e46a6658c5810aa82320935441b445478759304c77373"
+    },
+    {
+      "id": "librispeech-en-1000",
+      "dataset": "openslr/librispeech_asr",
+      "config": "clean",
+      "split": "test",
+      "rowIndex": 1000,
+      "sourceID": "8455-210777-0028",
+      "language": "en",
+      "extension": "flac",
+      "reference": "JACK WOULD BECOME EVA'S HAPPY HUSBAND AND WOULD REMAIN AMIDST THE HURRIED DUTIES OF THE EAGER WORLD",
+      "sha256": "e19b55f24f25b34e8bdb18f40c02733d83374934877d180b08962d73c920d50b"
+    },
+    {
+      "id": "mls-it-0000",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "italian",
+      "split": "test",
+      "rowIndex": 0,
+      "sourceID": "13211_11418_000000",
+      "language": "it",
+      "extension": "ogg",
+      "reference": "ma per contrario lasceranno il fieno e la biada perchè non li conviene per esser contrario alla natura loro voi adunque signor mio lascerete i cibi che alla natura vostra non si convengono e abbracciarete quelli che alla complessione vostra sono convenevoli",
+      "sha256": "17667ad320263b57e5184a6bfe566b40862702d3cf3f70c4315b770bb0f7f301"
+    },
+    {
+      "id": "mls-it-0500",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "italian",
+      "split": "test",
+      "rowIndex": 500,
+      "sourceID": "646_529_000053",
+      "language": "it",
+      "extension": "ogg",
+      "reference": "oh buono appollo all'ultimo lavoro fammi del tuo valor sì fatto vaso come dimandi a dar l'amato alloro infino a qui l'un giogo di parnaso assai mi fu ma or con amendue m'è uopo intrar ne l'aringo rimaso",
+      "sha256": "a71b3bbac232395b6f3193315a657f2f5ece0eb4546412a9177cff27b60d4068"
+    },
+    {
+      "id": "mls-it-1000",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "italian",
+      "split": "test",
+      "rowIndex": 1000,
+      "sourceID": "7458_6589_000078",
+      "language": "it",
+      "extension": "ogg",
+      "reference": "s'interruppe infuriato e sbuffante si cacciò una mano sotto la manica del soprabito afferrò la manica della marsina e con uno strappo violento se la tirò fuori e la lanciò per aria",
+      "sha256": "b392f4bd0273a717ae1e0c553275ec34a67fc2d72283f378ea86ae0762f18e82"
+    },
+    {
+      "id": "mls-fr-0000",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "french",
+      "split": "test",
+      "rowIndex": 0,
+      "sourceID": "1406_1028_000000",
+      "language": "fr",
+      "extension": "ogg",
+      "reference": "pendant le second siècle je fis serment d'ouvrir tous les trésors de la terre à quiconque me mettrait en liberté mais je ne fus pas plus heureux dans le troisième je promis de faire puissant monarque mon libérateur d'être toujours près de lui en esprit",
+      "sha256": "b65755280c77c550c877c806d9ed1cebaf528570a7eb3e4c16e605c861f65a08"
+    },
+    {
+      "id": "mls-fr-0500",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "french",
+      "split": "test",
+      "rowIndex": 500,
+      "sourceID": "12080_11650_000061",
+      "language": "fr",
+      "extension": "ogg",
+      "reference": "je le traite comme un fils eh bien où est l'inconvénient cette fantaisie si elle dure me coûtera un diamant de cinq cents louis dans mon testament une fois que le marquis eut compris le caractère ferme de son protégé chaque jour il le chargeait de quelque nouvelle affaire",
+      "sha256": "434bd521e84946da1472b3b339fdd699124d333e07f74686472a1dafbacbf42b"
+    },
+    {
+      "id": "mls-fr-1000",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "french",
+      "split": "test",
+      "rowIndex": 1000,
+      "sourceID": "2114_1656_000070",
+      "language": "fr",
+      "extension": "ogg",
+      "reference": "j'essayai de raisonner avec lui mais allez donc faire entendre raison à un ivrogne qui veut se mouiller la luette alors rendu à bout de patience et plutôt que de laisser nos âmes au diable qui se léchait déjà les babines en nous voyant dans l'embarras",
+      "sha256": "48020c8456a969cb5bfed0c719c5063938dac0b7193927f580a99964d77e07fe"
+    },
+    {
+      "id": "mls-de-0000",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "german",
+      "split": "test",
+      "rowIndex": 0,
+      "sourceID": "4705_13109_000000",
+      "language": "de",
+      "extension": "ogg",
+      "reference": "denken sie soeben weilten meine gedanken bei ihnen in adelaide und ich wünschte mir sie herzaubern zu können nun der zauber ist gelungen lachte münchhausen da bin ich und was mich herführt",
+      "sha256": "32f50045858d29c77ef6f79bbef2dcb22bff832debcc9ede79dfaba67b9965fe"
+    },
+    {
+      "id": "mls-de-0500",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "german",
+      "split": "test",
+      "rowIndex": 500,
+      "sourceID": "3363_2124_000052",
+      "language": "de",
+      "extension": "ogg",
+      "reference": "ich zweifle nicht sagte ma gibt england nicht nach so geht übermorgen sobald ihr zweiter märz anfängt raumschiff auf raumschiff nach dem nordpol und sie dürfen sicher mitreisen in vier bis fünf wochen können sie daheim sein aber frauchen was machen sie wie sehen sie aus",
+      "sha256": "fe0b9d43c40180bf8bd902ed831340b477cc282b89c750ab834bce0b95ca4856"
+    },
+    {
+      "id": "mls-de-1000",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "german",
+      "split": "test",
+      "rowIndex": 1000,
+      "sourceID": "4911_3957_000107",
+      "language": "de",
+      "extension": "ogg",
+      "reference": "du kannst dir selbst nicht treuer sein als ich es dir bin nun gut sagte sie ich glaube dir nochmals aber wenn du mich zum dritten mal in die gefahr schickst ohne dass ich merke dass ich zum ziele gelange",
+      "sha256": "999632d285b861213450f917e10d23ec7d231fede8bb5839c11c6272b6f5f20d"
+    },
+    {
+      "id": "mls-es-0000",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "spanish",
+      "split": "test",
+      "rowIndex": 0,
+      "sourceID": "11266_10604_000000",
+      "language": "es",
+      "extension": "ogg",
+      "reference": "y las almas buscando algún alivio se revuelven ansiosas y hacen el mundo que así resulta ser del dolor obra el dolor o la nada quien tenga corazón venga y escoja",
+      "sha256": "99ddaaf1436fe866a08dae0439964836bb91100dfc9bcc97b11da4657d9b4ee5"
+    },
+    {
+      "id": "mls-es-0500",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "spanish",
+      "split": "test",
+      "rowIndex": 500,
+      "sourceID": "3471_1378_000000",
+      "language": "es",
+      "extension": "ogg",
+      "reference": "yo visito las plazas como vuestra merced me lo aconseja y ayer hallé una tendera que vendía avellanas nuevas y averigüéle que había mezclado con una hanega de avellanas nuevas otra de viejas vanas y podridas",
+      "sha256": "26d10f109d2ca25a076a637e7e73e013cb290fcbdbc8092390f7b7d32b8ffceb"
+    },
+    {
+      "id": "mls-es-1000",
+      "dataset": "facebook/multilingual_librispeech",
+      "config": "spanish",
+      "split": "test",
+      "rowIndex": 1000,
+      "sourceID": "4747_2162_000105",
+      "language": "es",
+      "extension": "ogg",
+      "reference": "pintados de colores con fajas y canales y del capitel hecho con cuerpos de animales y pecho verde y collar de oro junto a persia estaba el indostán que es de los pueblos más viejos del mundo",
+      "sha256": "db2dd40b6ca1f9aaa0dfc222cc1fbc31e695af41d26491091230f04a87de563e"
+    }
+  ]
+}

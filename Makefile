@@ -1,4 +1,4 @@
-.PHONY: setup run build clean test-diarization benchmark-diarization
+.PHONY: setup run build clean setup-transcription-fixtures benchmark-transcription test-transcription test-diarization benchmark-diarization
 
 PROJECT_DIR := $(CURDIR)
 APP_DIR := $(PROJECT_DIR)/Parrocchettami
@@ -21,3 +21,12 @@ test-diarization:
 
 benchmark-diarization:
 	python3 $(PROJECT_DIR)/scripts/benchmark-diarization.py
+
+setup-transcription-fixtures:
+	python3 $(PROJECT_DIR)/scripts/setup-transcription-fixtures.py
+
+benchmark-transcription: setup-transcription-fixtures
+	python3 $(PROJECT_DIR)/scripts/benchmark-transcription.py
+
+test-transcription: setup-transcription-fixtures
+	python3 $(PROJECT_DIR)/scripts/benchmark-transcription.py --thresholds $(PROJECT_DIR)/test-assets/asr/thresholds.json

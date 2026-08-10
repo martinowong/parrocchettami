@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "modelFile": "tdt-0.6b-v3-q5_k.gguf",
+  "overall": {
+    "maxPooledWER": 0.12,
+    "maxPooledCER": 0.04
+  },
+  "languages": {
+    "en": {
+      "maxPooledWER": 0.04,
+      "maxPooledCER": 0.02
+    },
+    "it": {
+      "maxPooledWER": 0.35,
+      "maxPooledCER": 0.08
+    },
+    "fr": {
+      "maxPooledWER": 0.08,
+      "maxPooledCER": 0.04
+    },
+    "de": {
+      "maxPooledWER": 0.10,
+      "maxPooledCER": 0.06
+    },
+    "es": {
+      "maxPooledWER": 0.06,
+      "maxPooledCER": 0.04
+    }
+  }
+}
