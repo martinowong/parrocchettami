@@ -43,7 +43,7 @@ User → SwiftUI App → parakeet-cli subprocess → GGUF model → JSON output 
 | Transcript view | `TranscriptView.swift` | Result display, format picker, grouping slider, copy/export, edit/search/undo |
 | Transcript search | `TranscriptSearch.swift` | Inline transcript text search with match navigation |
 | Recording | `AudioRecorder.swift` | `AVAudioEngine` tap → CAF → `afconvert` → 16kHz mono WAV, peak level metering, pause/resume, CoreAudio mic enumeration |
-| Audio conversion | `AudioConverter.swift` | Format detection & conversion: OPUS → `opusdec` → PCM → `afconvert` → 16kHz mono WAV; other formats → `afconvert` directly |
+| Audio conversion | `AudioConverter.swift` | Format detection & conversion: OGG Opus/OPUS → `opusdec`; other formats → `afconvert` with a streaming AVFoundation fallback; output is 16kHz mono WAV |
 | Transcription | `Transcriber.swift` | Resource discovery (`bin/parakeet-cli` + `models/*.gguf`), subprocess orchestration (with cancel), JSON parsing, output formatting, language parameter |
 | Process runner | `ProcessRunner.swift` | `ProcessRunning` protocol + `ProcessRunner` implementation, cancellation support, `ProcessOutput` type |
 | App updates | `AppUpdater.swift` | Sparkle framework integration for in-app update checks |
@@ -56,7 +56,7 @@ User → SwiftUI App → parakeet-cli subprocess → GGUF model → JSON output 
 AudioRecorder.stopRecording() → URL (WAV)
     │
     ▼
-ContentView.setFile(url) → getDuration(url) → startTranscription(url, language)
+ContentView.setFile(url) → getDuration(url) → startTranscription(url)
     │
     ▼
 Transcriber.transcribe(fileURL:language:)        [async throws, cancellable]
@@ -165,7 +165,7 @@ ContentView stores in HistoryManager, passes to TranscriptView
 - Expected location: `$PROJECT_ROOT/models/tdt-0.6b-v3-q5_k.gguf`
 - ~707 MB, q5_k quantization
 - 25 European languages, TDT 0.6B architecture
-- Language flag: `--lang <locale>` (e.g. `en`, `fr`, `de`). Omit for auto-detect.
+- The app omits the CLI language flag and uses multilingual auto-detection; manual selection is hidden because it had no observable effect with this model/CLI combination.
 
 ### afconvert (macOS built-in)
 - Path: `/usr/bin/afconvert`
@@ -229,7 +229,7 @@ LSEnvironment: { PARROCCHETTAMI_HOME: <project root> }
 - Cancellable transcription (terminates subprocess)
 - Three output formats with adjustable phrase grouping
 - Editable plain text with undo stack (max 50 steps) and search
-- Language selection: auto-detect or 25 explicit European languages
+- Automatic detection across 25 European languages
 - Persistent transcription history with reopen, export, delete
 - Export as `.txt` or `.srt`
 - In-app updates via Sparkle framework

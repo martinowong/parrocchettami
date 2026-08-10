@@ -5,25 +5,11 @@ struct SettingsView: View {
     @AppStorage("speakerDiarizationEnabled") private var speakerDiarizationEnabled = false
     @AppStorage("speakerDiarizationExpectedCount") private var speakerDiarizationExpectedCount =
         SpeakerCountPreference.defaultCount
-    @AppStorage("defaultTranscriptionLanguage") private var defaultTranscriptionLanguage = ""
     @EnvironmentObject private var appUpdater: AppUpdater
 
     var body: some View {
         TabView {
             Form {
-                Section("Transcription") {
-                    Picker("Default language", selection: $defaultTranscriptionLanguage) {
-                        ForEach(TranscriptionLanguage.supported) { language in
-                            Text(language.name).tag(language.code)
-                        }
-                    }
-
-                    Text("Used when you start a new transcription. You can still change the language from the main window.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
                 Section("History") {
                     Picker("Keep recent transcripts", selection: $historyRetentionLimit) {
                         Text("All transcripts").tag(0)

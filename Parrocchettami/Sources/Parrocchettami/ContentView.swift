@@ -1,7 +1,7 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
-import AVFoundation
 
 enum HistorySelectionDestination: Equatable {
     case entry(UUID)
@@ -49,7 +49,6 @@ struct ContentView: View {
     @AppStorage("speakerDiarizationEnabled") private var speakerDiarizationEnabled = false
     @AppStorage("speakerDiarizationExpectedCount") private var speakerDiarizationExpectedCount =
         SpeakerCountPreference.defaultCount
-    @AppStorage("defaultTranscriptionLanguage") private var defaultTranscriptionLanguage = ""
 
     @State private var selectedFile: URL?
     @State private var fileName = ""
@@ -60,8 +59,6 @@ struct ContentView: View {
     @State private var grouping: Double = 0.5
     @State private var showDiagnostics = false
     @State private var audioDuration: TimeInterval?
-    @State private var selectedLanguage =
-        UserDefaults.standard.string(forKey: "defaultTranscriptionLanguage") ?? ""
     @State private var showCredits = false
     @State private var retryFileURL: URL?
     @State private var retryFileDisplayName: String?
@@ -90,8 +87,6 @@ struct ContentView: View {
         return formatter
     }()
 
-    let supportedLanguages = TranscriptionLanguage.supported
-
     private var isBusy: Bool {
         recorder.isRecording || recorder.isFinishingRecording
             || isStartingTranscription || transcriber.isTranscribing
@@ -102,10 +97,6 @@ struct ContentView: View {
         if recorder.isPaused { return .paused }
         if recorder.isRecording { return .recording }
         return .idle
-    }
-
-    private var selectedLanguageName: String {
-        supportedLanguages.first(where: { $0.code == selectedLanguage })?.name ?? "Auto-detect"
     }
 
     private var sidebarListSelection: Binding<SidebarSelection?> {
@@ -259,14 +250,6 @@ struct ContentView: View {
         }
         .onChange(of: historyRetentionLimit) { _, newLimit in
             history.updateRetentionLimit(newLimit)
-        }
-        .onChange(of: defaultTranscriptionLanguage) { _, newLanguage in
-            if sidebarSelection == .newTranscription,
-               selectedFile == nil,
-               transcriber.transcriptionResult == nil,
-               !recorder.isRecording {
-                selectedLanguage = newLanguage
-            }
         }
     }
 
@@ -685,62 +668,18 @@ struct ContentView: View {
     }
 
     private var inputSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Label("Language", systemImage: "globe")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.secondary)
-
-                Menu {
-                    ForEach(supportedLanguages, id: \.code) { lang in
-                        Button {
-                            selectedLanguage = lang.code
-                        } label: {
-                            if selectedLanguage == lang.code {
-                                Label(lang.name, systemImage: "checkmark")
-                            } else {
-                                Text(lang.name)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(selectedLanguageName)
-                            .lineLimit(1)
-
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .frame(minWidth: 150, alignment: .leading)
-                    .background(.quaternary.opacity(0.8), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .menuStyle(.borderlessButton)
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("Transcription language")
-                .accessibilityValue(selectedLanguageName)
-
-                Spacer()
-            }
-            InputWorkspace(
-                recorder: recorder,
-                isReady: transcriber.cliReady,
-                isTranscribing: isStartingTranscription || transcriber.isTranscribing,
-                elapsedTime: elapsedTime,
-                onChooseFile: openFilePicker,
-                onToggleRecording: toggleRecording,
-                onStopRecording: stopRecording,
-                onDiscardRecording: { showDiscardRecordingConfirmation = true },
-                onDropFile: { setFile($0) },
-                onDropError: showError
-            )
-        }
+        InputWorkspace(
+            recorder: recorder,
+            isReady: transcriber.cliReady,
+            isTranscribing: isStartingTranscription || transcriber.isTranscribing,
+            elapsedTime: elapsedTime,
+            onChooseFile: openFilePicker,
+            onToggleRecording: toggleRecording,
+            onStopRecording: stopRecording,
+            onDiscardRecording: { showDiscardRecordingConfirmation = true },
+            onDropFile: { setFile($0) },
+            onDropError: showError
+        )
         .accessibilityElement(children: .contain)
     }
 
@@ -864,7 +803,7 @@ struct ContentView: View {
         panel.title = "Choose audio to transcribe"
         panel.prompt = "Choose"
         panel.message = "Choose an audio file. It will be processed locally on this Mac."
-        panel.allowedContentTypes = supportedAudioTypes
+        panel.allowedContentTypes = SupportedAudioFormats.pickerTypes
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
 
@@ -872,23 +811,16 @@ struct ContentView: View {
         setFile(url)
     }
 
-    private var supportedAudioTypes: [UTType] {
-        [.wav, .mp3, .mpeg4Audio]
-            + ["flac", "ogg", "opus", "m4a", "aiff", "aac"].compactMap { UTType(filenameExtension: $0) }
-    }
-
     private func setFile(_ url: URL, displayName: String? = nil) {
         guard !isStartingTranscription, !transcriber.isTranscribing else { return }
-        let ext = url.pathExtension.lowercased()
-        let supported = ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aiff", "aac"]
-        guard supported.contains(ext) else {
-            showError("“\(url.lastPathComponent)” is not a supported audio file.\nSupported formats: WAV, MP3, M4A, FLAC, OGG, OPUS, AIFF, AAC.")
+        guard SupportedAudioFormats.contains(url) else {
+            showError(SupportedAudioFormats.unsupportedFileMessage(for: url))
             return
         }
 
         selectedFile = url
         fileName = displayName ?? url.lastPathComponent
-        currentTranscriptLanguageName = selectedLanguageName
+        currentTranscriptLanguageName = "Auto-detect"
         grouping = 0.5
         outputFormat = .markdown
         transcriber.transcriptionResult = nil
@@ -934,8 +866,7 @@ struct ContentView: View {
     private func startNewTranscription() {
         guard !isBusy else { return }
         clearFile()
-        selectedLanguage = defaultTranscriptionLanguage
-        currentTranscriptLanguageName = selectedLanguageName
+        currentTranscriptLanguageName = "Auto-detect"
         sidebarSelection = .newTranscription
     }
 
@@ -1060,7 +991,7 @@ struct ContentView: View {
             do {
                 let result = try await transcriber.transcribe(
                     fileURL: url,
-                    language: selectedLanguage,
+                    language: "",
                     diarizationEnabled: speakerDiarizationEnabled,
                     expectedSpeakerCount: SpeakerCountPreference.normalized(
                         speakerDiarizationExpectedCount
@@ -1079,14 +1010,14 @@ struct ContentView: View {
                         from: result,
                         fileName: storedName,
                         audioDuration: audioDuration,
-                        languageCode: selectedLanguage,
-                        languageName: selectedLanguageName,
+                        languageCode: "",
+                        languageName: "Auto-detect",
                         outputFormat: outputFormat,
                         grouping: grouping,
                         sourceFileName: displayName == nil ? url.lastPathComponent : nil
                     )
                     fileName = storedName
-                    currentTranscriptLanguageName = selectedLanguageName
+                    currentTranscriptLanguageName = "Auto-detect"
                     currentHistoryEntryID = entry.id
                     if let sound = NSSound(named: NSSound.Name("Glass")) {
                         sound.volume = 0.28

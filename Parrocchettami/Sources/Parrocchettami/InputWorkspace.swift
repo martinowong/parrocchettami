@@ -231,10 +231,9 @@ struct InputWorkspace: View {
                 }
                 return
             }
-            let ext = url.pathExtension.lowercased()
-            guard ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aiff", "aac"].contains(ext) else {
+            guard SupportedAudioFormats.contains(url) else {
                 DispatchQueue.main.async {
-                    onDropError("“\(url.lastPathComponent)” is not a supported audio file.\nSupported formats: WAV, MP3, M4A, FLAC, OGG, OPUS, AIFF, AAC.")
+                    onDropError(SupportedAudioFormats.unsupportedFileMessage(for: url))
                 }
                 return
             }

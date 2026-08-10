@@ -9,7 +9,7 @@ func convertAudioTo16kHzMonoWAV(
 ) async throws {
     try? FileManager.default.removeItem(at: destinationURL)
 
-    if sourceURL.pathExtension.lowercased() == "opus" {
+    if ["opus", "ogg"].contains(sourceURL.pathExtension.lowercased()) {
         try await convertOpusTo16kHzMonoWAV(
             sourceURL: sourceURL,
             destinationURL: destinationURL,
@@ -20,11 +20,31 @@ func convertAudioTo16kHzMonoWAV(
         return
     }
 
-    try await convertWithAfconvert(
-        sourceURL: sourceURL,
-        destinationURL: destinationURL,
-        processRunner: processRunner
-    )
+    do {
+        try await convertWithAfconvert(
+            sourceURL: sourceURL,
+            destinationURL: destinationURL,
+            processRunner: processRunner
+        )
+    } catch AudioConversionError.cancelled {
+        throw AudioConversionError.cancelled
+    } catch {
+        let afconvertFailure = error.localizedDescription
+        do {
+            try convertWithAVFoundation(
+                sourceURL: sourceURL,
+                destinationURL: destinationURL
+            )
+        } catch AudioConversionError.cancelled {
+            throw AudioConversionError.cancelled
+        } catch {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw AudioConversionError.allDecodersFailed(
+                afconvert: afconvertFailure,
+                avFoundation: error.localizedDescription
+            )
+        }
+    }
 }
 
 private func convertOpusTo16kHzMonoWAV(
@@ -125,6 +145,163 @@ private func convertWithAfconvert(
     }
 }
 
+private func convertWithAVFoundation(
+    sourceURL: URL,
+    destinationURL: URL
+) throws {
+    try? FileManager.default.removeItem(at: destinationURL)
+
+    let inputFile: AVAudioFile
+    do {
+        inputFile = try AVAudioFile(forReading: sourceURL)
+    } catch {
+        throw NativeAudioConversionError.operationFailed("opening the input", error)
+    }
+    let inputFormat = inputFile.processingFormat
+    let outputSettings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVSampleRateKey: 16_000,
+        AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+        AVLinearPCMIsBigEndianKey: false,
+    ]
+    guard let outputFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32,
+        sampleRate: 16_000,
+        channels: 1,
+        interleaved: false
+    ) else {
+        throw NativeAudioConversionError.cannotCreateOutputFormat
+    }
+    let outputFile: AVAudioFile
+    do {
+        outputFile = try AVAudioFile(
+            forWriting: destinationURL,
+            settings: outputSettings,
+            commonFormat: .pcmFormatFloat32,
+            interleaved: false
+        )
+    } catch {
+        throw NativeAudioConversionError.operationFailed("creating the output", error)
+    }
+    guard let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
+        throw NativeAudioConversionError.cannotCreateConverter
+    }
+
+    let outputCapacity: AVAudioFrameCount = 4_096
+    var reachedEndOfInput = false
+    var inputReadError: Error?
+
+    while true {
+        if Task.isCancelled {
+            throw AudioConversionError.cancelled
+        }
+        guard let outputBuffer = AVAudioPCMBuffer(
+            pcmFormat: outputFormat,
+            frameCapacity: outputCapacity
+        ) else {
+            throw NativeAudioConversionError.cannotAllocateBuffer
+        }
+
+        var conversionError: NSError?
+        let status = converter.convert(
+            to: outputBuffer,
+            error: &conversionError
+        ) { requestedFrames, inputStatus in
+            if reachedEndOfInput {
+                inputStatus.pointee = .endOfStream
+                return nil
+            }
+            let remainingFrames = inputFile.length - inputFile.framePosition
+            guard remainingFrames > 0 else {
+                reachedEndOfInput = true
+                inputStatus.pointee = .endOfStream
+                return nil
+            }
+            let framesToRead = AVAudioFrameCount(
+                min(AVAudioFramePosition(requestedFrames), remainingFrames)
+            )
+            guard let inputBuffer = AVAudioPCMBuffer(
+                pcmFormat: inputFormat,
+                frameCapacity: framesToRead
+            ) else {
+                inputReadError = NativeAudioConversionError.cannotAllocateBuffer
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            do {
+                try inputFile.read(into: inputBuffer, frameCount: framesToRead)
+            } catch {
+                inputReadError = NativeAudioConversionError.operationFailed(
+                    "reading \(requestedFrames) frames at \(inputFile.framePosition)",
+                    error
+                )
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            guard inputBuffer.frameLength > 0 else {
+                reachedEndOfInput = true
+                inputStatus.pointee = .endOfStream
+                return nil
+            }
+            inputStatus.pointee = .haveData
+            return inputBuffer
+        }
+
+        if let inputReadError {
+            throw inputReadError
+        }
+        switch status {
+        case .haveData:
+            if outputBuffer.frameLength > 0 {
+                do {
+                    try outputFile.write(from: outputBuffer)
+                } catch {
+                    throw NativeAudioConversionError.operationFailed("writing PCM audio", error)
+                }
+            }
+        case .inputRanDry:
+            continue
+        case .endOfStream:
+            guard outputFile.length > 0 else {
+                throw NativeAudioConversionError.emptyOutput
+            }
+            return
+        case .error:
+            throw conversionError ?? NativeAudioConversionError.conversionFailed
+        @unknown default:
+            throw NativeAudioConversionError.conversionFailed
+        }
+    }
+}
+
+private enum NativeAudioConversionError: LocalizedError {
+    case cannotAllocateBuffer
+    case cannotCreateConverter
+    case cannotCreateOutputFormat
+    case conversionFailed
+    case emptyOutput
+    case operationFailed(String, Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .cannotAllocateBuffer:
+            return "Cannot allocate an audio conversion buffer."
+        case .cannotCreateConverter:
+            return "This audio codec cannot be converted to PCM."
+        case .cannotCreateOutputFormat:
+            return "Cannot create the 16 kHz mono output format."
+        case .conversionFailed:
+            return "Native audio conversion failed."
+        case .emptyOutput:
+            return "Native audio conversion produced an empty file."
+        case .operationFailed(let operation, let error):
+            return "Native audio conversion failed while \(operation): \(error.localizedDescription)"
+        }
+    }
+}
+
 func opusDecoderSearchPaths(
     resourceBaseDir: String? = nil,
     includeSystemFallbacks: Bool = true
@@ -168,6 +345,7 @@ private func audioResourceBaseDir() -> String {
 }
 
 enum AudioConversionError: LocalizedError {
+    case allDecodersFailed(afconvert: String, avFoundation: String)
     case afconvertFailed(Int32, String?)
     case cancelled
     case invalidOutput
@@ -179,6 +357,8 @@ enum AudioConversionError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .allDecodersFailed(let afconvert, let avFoundation):
+            return "The audio codec could not be decoded. afconvert: \(afconvert) AVFoundation: \(avFoundation)"
         case .afconvertFailed(let code, let message):
             let detail = message.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown conversion error"
             return "afconvert failed with exit code \(code): \(detail)"
