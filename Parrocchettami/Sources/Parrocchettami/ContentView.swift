@@ -71,6 +71,7 @@ struct ContentView: View {
     @State private var currentHistoryEntryID: UUID?
     @State private var showDiscardRecordingConfirmation = false
     @State private var historySearchText = ""
+    @State private var debouncedHistorySearchText = ""
     @State private var sidebarSelection: SidebarSelection? = .newTranscription
     @State private var showArchived = false
     @State private var currentTranscriptLanguageName = "Auto-detect"
@@ -145,11 +146,23 @@ struct ContentView: View {
     private var content: some View {
         NavigationSplitView {
             sidebar
+                .toolbar(removing: .sidebarToggle)
         } detail: {
             detail
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar {
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .navigation) {
+                    sidebarToolbarButton
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .navigation) {
+                    sidebarToolbarButton
+                }
+            }
+
             if isBusy || transcriber.cliError != nil || !transcriber.cliReady {
                 ToolbarItem(placement: .status) {
                     StatusBadge(
@@ -161,6 +174,16 @@ struct ContentView: View {
                 }
             }
 
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .primaryAction) {
+                    settingsToolbarLink
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .primaryAction) {
+                    settingsToolbarLink
+                }
+            }
         }
         .modifier(FocusedSceneValuesModifier(
             openFileAction: openFilePicker,
@@ -180,8 +203,8 @@ struct ContentView: View {
         .sheet(item: $errorDetails) { details in
             ErrorDetailsSheet(
                 message: details.message,
-                canRetry: retryFileURL != nil,
-                retry: retryTranscription,
+                canRetry: retryFileURL != nil || recorder.canRetryFailedConversion,
+                retry: retryFailedOperation,
                 dismiss: dismissErrorDetails
             )
         }
@@ -251,6 +274,16 @@ struct ContentView: View {
         .onChange(of: historyRetentionLimit) { _, newLimit in
             history.updateRetentionLimit(newLimit)
         }
+        .task(id: historySearchText) {
+            let query = historySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if query.isEmpty {
+                debouncedHistorySearchText = ""
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            debouncedHistorySearchText = historySearchText
+        }
     }
 
     private func startTutorial() {
@@ -274,7 +307,8 @@ struct ContentView: View {
             showCredits.toggle()
         } label: {
             Image(systemName: "info.circle")
-                .font(.system(size: 16 * interfaceZoom.scale))
+                .appIcon(.control, weight: .medium)
+                .frame(width: 28 * interfaceZoom.scale, height: 28 * interfaceZoom.scale)
                 .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
@@ -291,6 +325,36 @@ struct ContentView: View {
                 }
             )
         }
+    }
+
+    private var settingsToolbarLink: some View {
+        SettingsLink {
+            Image(systemName: "gearshape")
+                .font(.system(size: 17 * interfaceZoom.scale, weight: .medium))
+                .frame(width: 30 * interfaceZoom.scale, height: 30 * interfaceZoom.scale)
+        }
+        .modifier(CircularToolbarButtonStyle())
+        .buttonBorderShape(.circle)
+        .controlSize(.regular)
+        .help("Settings")
+        .accessibilityLabel("Settings")
+    }
+
+    private var sidebarToolbarButton: some View {
+        Button(action: toggleSidebar) {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 17 * interfaceZoom.scale, weight: .medium))
+                .frame(width: 30 * interfaceZoom.scale, height: 30 * interfaceZoom.scale)
+        }
+        .modifier(CircularToolbarButtonStyle())
+        .buttonBorderShape(.circle)
+        .controlSize(.regular)
+        .help("Toggle Sidebar")
+        .accessibilityLabel("Toggle Sidebar")
+    }
+
+    private func toggleSidebar() {
+        NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil)
     }
 
     private var newTranscriptionRow: some View {
@@ -316,13 +380,40 @@ struct ContentView: View {
             }
 
             Section {
-                ForEach(filteredHistoryEntries) { entry in
-                    sidebarHistoryRow(entry, isArchived: false)
+                if filteredHistoryEntries.isEmpty {
+                    HistorySidebarEmptyState(isSearching: !historySearchText.isEmpty)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+                } else {
+                    ForEach(filteredHistoryEntries) { entry in
+                        sidebarHistoryRow(entry, isArchived: false)
+                    }
                 }
             } header: {
-                Text("Recent Transcriptions")
-                    .font(.system(size: 11 * interfaceZoom.scale, weight: .semibold))
-                    .padding(.leading, 8 * interfaceZoom.scale)
+                HStack(spacing: 8) {
+                    Text("Recent Transcriptions")
+                        .font(.system(size: 11 * interfaceZoom.scale, weight: .semibold))
+
+                    Spacer(minLength: 4)
+
+                    Menu {
+                        Button("Clear History", role: .destructive) {
+                            showClearHistoryConfirmation = true
+                        }
+                        .disabled(history.entries.isEmpty)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .appIcon(.inline, weight: .semibold)
+                            .frame(width: 18 * interfaceZoom.scale, height: 18 * interfaceZoom.scale)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("History options")
+                    .accessibilityLabel("History options")
+                }
+                .padding(.leading, 8 * interfaceZoom.scale)
+                .padding(.trailing, 4 * interfaceZoom.scale)
             }
 
             if !filteredArchivedEntries.isEmpty {
@@ -340,7 +431,7 @@ struct ContentView: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: showArchived ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
+                                .appIcon(.inline, weight: .semibold)
                             Text("Archived (\(filteredArchivedEntries.count))")
                                 .font(.system(size: 11 * interfaceZoom.scale, weight: .semibold))
                             Spacer()
@@ -365,19 +456,6 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-        }
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Menu {
-                    Button("Clear History", role: .destructive) {
-                        showClearHistoryConfirmation = true
-                    }
-                    .disabled(history.entries.isEmpty)
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .accessibilityLabel("History options")
-            }
         }
     }
 
@@ -429,31 +507,7 @@ struct ContentView: View {
     }
 
     private var sidebarSearchField: some View {
-        HStack(spacing: 7 * interfaceZoom.scale) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12 * interfaceZoom.scale, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            TextField("Search transcripts", text: $historySearchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13 * interfaceZoom.scale))
-
-            if !historySearchText.isEmpty {
-                Button {
-                    historySearchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12 * interfaceZoom.scale))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear transcript search")
-            }
-        }
-        .padding(.horizontal, 9 * interfaceZoom.scale)
-        .padding(.vertical, 6 * interfaceZoom.scale)
-        .background(.quaternary.opacity(0.7), in: RoundedRectangle(cornerRadius: 8 * interfaceZoom.scale, style: .continuous))
-        .accessibilityElement(children: .contain)
+        SidebarSearchField(query: $historySearchText)
     }
 
     @ViewBuilder
@@ -550,8 +604,8 @@ struct ContentView: View {
             onCopy: { _ in },
             onSave: { _, _, _ in },
             onRename: { _ in },
-            onPersistEdits: { _, _ in },
-            onPersistSpeakerAssignments: { _, _ in },
+            onPersistEdits: { _, _, _ in nil },
+            onPersistSpeakerAssignments: { _, _ in nil },
             onPresentationChange: { _, _ in },
             tutorialStep: tutorialStep
         )
@@ -652,8 +706,13 @@ struct ContentView: View {
             onRename: { newName in
                 renameTranscript(id: entryID, to: newName)
             },
-            onPersistEdits: { text, richTextData in
-                persistTranscriptEdits(id: entryID, text: text, richTextData: richTextData)
+            onPersistEdits: { text, richTextData, format in
+                persistTranscriptEdits(
+                    id: entryID,
+                    text: text,
+                    richTextData: richTextData,
+                    format: format
+                )
             },
             onPersistSpeakerAssignments: { text, words in
                 persistSpeakerAssignments(id: entryID, text: text, words: words)
@@ -692,7 +751,7 @@ struct ContentView: View {
     }
 
     private func filteredEntries(isArchived: Bool) -> [HistoryEntry] {
-        let query = historySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = debouncedHistorySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let matchingArchiveState = history.entries.filter { $0.isArchived == isArchived }
         guard !query.isEmpty else { return matchingArchiveState }
         return matchingArchiveState.filter { entry in
@@ -761,7 +820,7 @@ struct ContentView: View {
         }
 
         Task {
-            guard await recorder.requestPermission() else {
+            guard await AudioRecorder.requestPermission() else {
                 await MainActor.run {
                     showError("Microphone access is disabled. Enable it in System Settings › Privacy & Security › Microphone.")
                 }
@@ -780,15 +839,7 @@ struct ContentView: View {
 
     private func stopRecording() {
         guard recorder.isRecording, !recorder.isFinishingRecording else { return }
-        recorder.stopRecording { url, errorMessage in
-            stopTimer()
-            lastRecordingConversionError = errorMessage
-            guard let url else {
-                showError(errorMessage ?? recorder.lastError ?? "The recording could not be converted to audio.")
-                return
-            }
-            setFile(url, displayName: "Recording \(Self.recordingNameFormatter.string(from: Date()))")
-        }
+        recorder.stopRecording(completion: handleRecordingConversion)
     }
 
     private func discardRecording() {
@@ -818,6 +869,9 @@ struct ContentView: View {
             return
         }
 
+        if selectedFile != url {
+            _ = TemporaryRecordingStore.shared.removeIfOwned(selectedFile)
+        }
         selectedFile = url
         fileName = displayName ?? url.lastPathComponent
         currentTranscriptLanguageName = "Auto-detect"
@@ -828,12 +882,6 @@ struct ContentView: View {
         retryFileURL = nil
         retryFileDisplayName = nil
         lastRecordingConversionError = nil
-        Task {
-            let duration = await getDuration(url)
-            await MainActor.run {
-                if selectedFile == url { audioDuration = duration }
-            }
-        }
         startTranscription(url, displayName: displayName)
     }
 
@@ -848,6 +896,11 @@ struct ContentView: View {
     }
 
     private func clearFile() {
+        _ = TemporaryRecordingStore.shared.removeIfOwned(selectedFile)
+        if retryFileURL != selectedFile {
+            _ = TemporaryRecordingStore.shared.removeIfOwned(retryFileURL)
+        }
+        recorder.abandonFailedConversion()
         selectedFile = nil
         fileName = ""
         audioDuration = nil
@@ -935,27 +988,46 @@ struct ContentView: View {
         currentHistoryEntryID = entry.id
     }
 
-    private func persistTranscriptEdits(id: UUID?, text: String, richTextData: Data?) {
+    private func persistTranscriptEdits(
+        id: UUID?,
+        text: String,
+        richTextData: Data?,
+        format: OutputFormat
+    ) -> String? {
         guard let id,
-              let entry = history.entries.first(where: { $0.id == id }) else { return }
-        history.updateTranscript(entry, text: text, richTextData: richTextData)
-        if currentHistoryEntryID == id {
+              let entry = history.entries.first(where: { $0.id == id }) else {
+            return "This transcript is not stored in history yet."
+        }
+        guard history.updateTranscript(
+            entry,
+            text: text,
+            richTextData: richTextData,
+            format: format
+        ) else {
+            return history.lastError ?? "The transcript could not be saved."
+        }
+        if currentHistoryEntryID == id, format == .markdown {
             transcriber.transcriptionResult = TranscriptionResult(
                 text: text,
                 words: entry.words,
                 frameSec: entry.frameSec
             )
         }
+        return nil
     }
 
     private func persistSpeakerAssignments(
         id: UUID?,
         text: String,
         words: [TimedWord]
-    ) {
+    ) -> String? {
         guard let id,
-              let entry = history.entries.first(where: { $0.id == id }) else { return }
-        history.updateSpeakerAssignments(entry, text: text, words: words)
+              let entry = history.entries.first(where: { $0.id == id }) else {
+            return "This transcript is not stored in history yet."
+        }
+        guard history.updateSpeakerAssignments(entry, text: text, words: words) else {
+            return history.lastError ?? "The speaker corrections could not be saved."
+        }
         if currentHistoryEntryID == id {
             transcriber.transcriptionResult = TranscriptionResult(
                 text: text,
@@ -963,6 +1035,7 @@ struct ContentView: View {
                 frameSec: entry.frameSec
             )
         }
+        return nil
     }
 
     private func persistPresentation(id: UUID?, format: OutputFormat, grouping: Double) {
@@ -982,6 +1055,13 @@ struct ContentView: View {
         isStartingTranscription = true
         selectedFile = url
         fileName = displayName ?? url.lastPathComponent
+        let durationTask = Task { await getDuration(url) }
+        Task {
+            let duration = await durationTask.value
+            if selectedFile == url {
+                audioDuration = duration
+            }
+        }
         Task {
             defer {
                 Task { @MainActor in
@@ -997,7 +1077,11 @@ struct ContentView: View {
                         speakerDiarizationExpectedCount
                     )
                 )
+                let measuredDuration = await durationTask.value
                 await MainActor.run {
+                    if selectedFile == url, let measuredDuration {
+                        audioDuration = measuredDuration
+                    }
                     transcriber.transcriptionResult = result
                     let shouldSuggestTitle = displayName != nil || fileName.localizedCaseInsensitiveContains("recording")
                     let spokenText = result.words.isEmpty
@@ -1006,16 +1090,19 @@ struct ContentView: View {
                     let storedName = shouldSuggestTitle
                         ? HistoryEntry.suggestedTitle(from: spokenText, fallback: fileName)
                         : fileName
-                    let entry = history.add(
+                    guard let entry = history.add(
                         from: result,
                         fileName: storedName,
-                        audioDuration: audioDuration,
+                        audioDuration: measuredDuration ?? audioDuration,
                         languageCode: "",
                         languageName: "Auto-detect",
                         outputFormat: outputFormat,
                         grouping: grouping,
                         sourceFileName: displayName == nil ? url.lastPathComponent : nil
-                    )
+                    ) else {
+                        showError(history.lastError ?? "The transcript finished but could not be added to history. Export it before closing the app.")
+                        return
+                    }
                     fileName = storedName
                     currentTranscriptLanguageName = "Auto-detect"
                     currentHistoryEntryID = entry.id
@@ -1044,19 +1131,16 @@ struct ContentView: View {
     }
 
     private func cleanupTemporaryRecording(at url: URL) {
-        let recordingDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("parrocchettami", isDirectory: true)
-            .standardizedFileURL
-        guard url.lastPathComponent == "recording.wav",
-              url.deletingLastPathComponent().standardizedFileURL == recordingDirectory else { return }
-        try? FileManager.default.removeItem(at: url)
+        _ = TemporaryRecordingStore.shared.removeIfOwned(url)
     }
 
     private func startTimer(reset: Bool = true) {
         if reset { elapsedTime = 0 }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-            elapsedTime += 0.1
+            Task { @MainActor in
+                elapsedTime += 0.1
+            }
         }
     }
 
@@ -1069,7 +1153,13 @@ struct ContentView: View {
         errorDetails = ErrorDetails(message: message)
     }
 
-    private func retryTranscription() {
+    private func retryFailedOperation() {
+        if recorder.canRetryFailedConversion {
+            errorDetails = nil
+            recorder.retryFailedConversion(completion: handleRecordingConversion)
+            return
+        }
+
         guard let retryURL = retryFileURL else { return }
         selectedFile = retryURL
         fileName = retryFileDisplayName ?? retryURL.lastPathComponent
@@ -1081,8 +1171,23 @@ struct ContentView: View {
     }
 
     private func dismissErrorDetails() {
+        if let retryFileURL {
+            _ = TemporaryRecordingStore.shared.removeIfOwned(retryFileURL)
+        }
+        recorder.abandonFailedConversion()
         retryFileURL = nil
+        retryFileDisplayName = nil
         errorDetails = nil
+    }
+
+    private func handleRecordingConversion(_ url: URL?, _ errorMessage: String?) {
+        stopTimer()
+        lastRecordingConversionError = errorMessage
+        guard let url else {
+            showError(errorMessage ?? recorder.lastError ?? "The recording could not be converted to audio.")
+            return
+        }
+        setFile(url, displayName: "Recording \(Self.recordingNameFormatter.string(from: Date()))")
     }
 
     private func copyToClipboard(_ text: String) {
@@ -1218,7 +1323,55 @@ private struct CreditsView: View {
     }
 }
 
-private struct SidebarHistoryRow: View {
+struct SidebarSearchField: View {
+    @Environment(\.interfaceZoom) private var interfaceZoom
+    @Binding var query: String
+
+    var body: some View {
+        HStack(spacing: 7 * interfaceZoom) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12 * interfaceZoom, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            TextField("Search transcripts", text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13 * interfaceZoom))
+
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12 * interfaceZoom))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear transcript search")
+            }
+        }
+        .padding(.horizontal, 9 * interfaceZoom)
+        .padding(.vertical, 6 * interfaceZoom)
+        .background(.quaternary.opacity(0.7), in: RoundedRectangle(cornerRadius: 8 * interfaceZoom, style: .continuous))
+        .accessibilityElement(children: .contain)
+    }
+}
+
+struct HistorySidebarEmptyState: View {
+    let isSearching: Bool
+
+    var body: some View {
+        Label(
+            isSearching ? "No matching transcripts" : "No recent transcripts",
+            systemImage: isSearching ? "magnifyingglass" : "doc.text"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel(isSearching ? "No matching transcripts" : "No recent transcripts")
+    }
+}
+
+struct SidebarHistoryRow: View {
     @Environment(\.interfaceZoom) private var interfaceZoom
     let entry: HistoryEntry
     let searchQuery: String
@@ -1226,8 +1379,8 @@ private struct SidebarHistoryRow: View {
     var body: some View {
         HStack(spacing: 10 * interfaceZoom) {
             Image(systemName: "doc.text")
-                .font(.system(size: 13 * interfaceZoom))
-                .frame(width: 16 * interfaceZoom)
+                .appIcon(.sidebar)
+                .frame(width: 18 * interfaceZoom)
 
             VStack(alignment: .leading, spacing: 2 * interfaceZoom) {
                 Text(entry.fileName)
@@ -1246,6 +1399,17 @@ private struct SidebarHistoryRow: View {
         let preview = entry.searchPreview(for: searchQuery)
         guard !preview.isEmpty else { return entry.formattedDate }
         return "\(preview) · \(entry.formattedDate)"
+    }
+}
+
+private struct CircularToolbarButtonStyle: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.buttonStyle(.glass)
+        } else {
+            content.buttonStyle(.bordered)
+        }
     }
 }
 
@@ -1268,7 +1432,7 @@ private struct PreparationStateView: View {
     }
 }
 
-private struct ErrorDetailsSheet: View {
+struct ErrorDetailsSheet: View {
     let message: String
     let canRetry: Bool
     let retry: () -> Void

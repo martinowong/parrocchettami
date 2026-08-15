@@ -2,6 +2,19 @@ import XCTest
 @testable import Parrocchettami
 
 final class ConfidenceReviewTests: XCTestCase {
+    func testCorrectedLowConfidenceWordIsNoLongerAnIssue() {
+        let words = [
+            TimedWord(w: "there", start: 0, end: 0.3, conf: 0.4),
+            TimedWord(w: "friend", start: 0.3, end: 0.6, conf: 0.95),
+        ]
+
+        let issues = ConfidenceReview.issues(
+            in: "their friend",
+            words: words
+        )
+
+        XCTAssertTrue(issues.isEmpty)
+    }
     func testLowConfidenceWordsUseDefaultThreshold() {
         let words = [
             TimedWord(w: "certain", start: 0, end: 0.2, conf: 0.96),

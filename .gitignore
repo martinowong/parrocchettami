@@ -3,6 +3,7 @@
 # SwiftPM and build products
 .build/
 Parrocchettami/.build/
+Parrocchettami/.swiftpm/
 DerivedData/
 __pycache__/
 

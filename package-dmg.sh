@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+clear_code_signing_metadata() {
+    local target="$1"
+    xattr -cr "$target"
+    xattr -dr com.apple.FinderInfo "$target" 2>/dev/null || true
+    xattr -dr 'com.apple.fileprovider.fpfs#P' "$target" 2>/dev/null || true
+}
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PACKAGE_DIR="$SCRIPT_DIR/Parrocchettami"
 DIST_DIR="${PARROCCHETTAMI_DIST_DIR:-$SCRIPT_DIR/dist}"
@@ -160,7 +167,7 @@ PLIST
 plutil -lint "$APP_BUNDLE/Contents/Info.plist"
 plutil -lint "$ENTITLEMENTS"
 plutil -lint "$HELPER_ENTITLEMENTS"
-xattr -cr "$APP_BUNDLE"
+clear_code_signing_metadata "$APP_BUNDLE"
 
 echo "Signing nested CLI and app with identity: $SIGN_IDENTITY"
 codesign --force --deep --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
@@ -200,7 +207,7 @@ ln -s /Applications "$STAGING_DIR/Applications"
 } > "$STAGING_DIR/Installation Guide.txt"
 mkdir -p "$STAGING_DIR/.background"
 /bin/cp -X "$SCRIPT_DIR/dmg/background.tiff" "$STAGING_DIR/.background/background.tiff"
-xattr -cr "$STAGING_DIR"
+clear_code_signing_metadata "$STAGING_DIR"
 codesign --verify --deep --strict --verbose=2 "$STAGING_DIR/$APP_NAME.app"
 
 echo "Creating writable DMG for Finder layout..."

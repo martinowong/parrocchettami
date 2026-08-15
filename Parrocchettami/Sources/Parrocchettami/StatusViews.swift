@@ -197,7 +197,7 @@ struct TranscriptionProgressView: View {
                     Circle()
                         .fill(Color.accentColor.opacity(0.12))
                     Image(systemName: "waveform")
-                        .font(.system(size: 13, weight: .semibold))
+                        .appIcon(.control, weight: .semibold)
                         .foregroundStyle(Color.accentColor)
                 }
                 .frame(width: 34, height: 34)

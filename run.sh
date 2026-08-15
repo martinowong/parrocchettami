@@ -3,9 +3,19 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$SCRIPT_DIR/Parrocchettami"
-APP_BUNDLE="$APP_DIR/.build/Parrocchettami.app"
+RUN_WORK_DIR="${PARROCCHETTAMI_RUN_DIR:-${TMPDIR:-/tmp}/parrocchettami-run}"
+APP_BUNDLE="$RUN_WORK_DIR/Parrocchettami.app"
 
 export PARROCCHETTAMI_HOME="$SCRIPT_DIR"
+
+clear_code_signing_metadata() {
+    local target="$1"
+    xattr -cr "$target"
+    # File Provider can restore these two attributes after a broad clear.
+    # codesign rejects either one anywhere in a nested bundle.
+    xattr -dr com.apple.FinderInfo "$target" 2>/dev/null || true
+    xattr -dr 'com.apple.fileprovider.fpfs#P' "$target" 2>/dev/null || true
+}
 
 echo "Building Parrocchettami..."
 cd "$APP_DIR"
@@ -32,16 +42,24 @@ SPARKLE_SRC="$(swift build -c release --show-bin-path)/Sparkle.framework"
 if [ -d "$SPARKLE_SRC" ]; then
     mkdir -p "$APP_BUNDLE/Contents/Frameworks"
     cp -Rf "$SPARKLE_SRC" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
-    codesign --force --sign - "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework" >/dev/null 2>&1 || true
+    clear_code_signing_metadata "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
+    codesign --force --deep --options runtime --sign - \
+        "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
 fi
 
 "$SCRIPT_DIR/scripts/bundle-opusdec.sh" "$APP_BUNDLE"
 if [ -f "$APP_BUNDLE/Contents/Resources/bin/opusdec" ]; then
-    codesign --force --sign - "$APP_BUNDLE/Contents/Resources/lib/"*.dylib >/dev/null 2>&1 || true
-    codesign --force --sign - --entitlements "$APP_DIR/Helper.entitlements" "$APP_BUNDLE/Contents/Resources/bin/opusdec" >/dev/null 2>&1 || true
+    for dylib in "$APP_BUNDLE/Contents/Resources/lib/"*.dylib; do
+        [ -e "$dylib" ] || continue
+        codesign --force --sign - "$dylib"
+    done
+    codesign --force --options runtime --sign - \
+        --entitlements "$APP_DIR/Helper.entitlements" \
+        "$APP_BUNDLE/Contents/Resources/bin/opusdec"
 fi
-codesign --force --sign - --entitlements "$APP_DIR/Helper.entitlements" \
-    "$APP_BUNDLE/Contents/Resources/bin/ParrocchettamiDiarizer" >/dev/null 2>&1 || true
+codesign --force --options runtime --sign - \
+    --entitlements "$APP_DIR/Helper.entitlements" \
+    "$APP_BUNDLE/Contents/Resources/bin/ParrocchettamiDiarizer"
 
 # --- App Icon ---
 ICON_SOURCE="$SCRIPT_DIR/parrocchettami.icon"
@@ -107,6 +125,15 @@ $ICON_KEY
 </dict>
 </plist>
 PLIST
+
+# Sign only after every resource and Info.plist entry is final. Signing the
+# executable before assembly leaves the local development bundle with a stale
+# resource seal even though Finder may still launch it.
+clear_code_signing_metadata "$APP_BUNDLE"
+codesign --force --deep --options runtime --sign - \
+    --entitlements "$APP_DIR/Parrocchettami.entitlements" \
+    "$APP_BUNDLE"
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
 echo "Launching Parrocchettami..."
 xattr -dr com.apple.quarantine "$APP_BUNDLE" 2>/dev/null || true

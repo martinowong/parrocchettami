@@ -1,12 +1,14 @@
 import CryptoKit
 import Foundation
 
-final class ModelInstaller: NSObject, ObservableObject {
+final class ModelInstaller: NSObject, ObservableObject, @unchecked Sendable {
     static let modelFileName = "tdt-0.6b-v3-q5_k.gguf"
-    static let modelURL = URL(string: "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/main/tdt-0.6b-v3-q5_k.gguf")!
+    static let modelRevision = "bf0af9f425fa01809cadec671b3cb672709d13e9"
+    static let modelURL = URL(string: "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/\(modelRevision)/tdt-0.6b-v3-q5_k.gguf")!
     static let expectedSHA256 = "5ebd1d55609b5ad9dac1c457eeb87a9904f199d6fbbb738453182d010646c2e4"
     private static let validationCacheLock = NSLock()
-    private static var validationCache: [String: CachedModelValidation] = [:]
+    nonisolated(unsafe) private static var validationCache: [String: CachedModelValidation] = [:]
+    private static let validationDefaultsKey = "verifiedModelFilesV1"
 
     @Published private(set) var isInstalled: Bool
     @Published private(set) var isDownloading = false
@@ -30,6 +32,33 @@ final class ModelInstaller: NSObject, ObservableObject {
         isInstalled = Self.modelFileIsValid(at: Self.installedModelURL)
         super.init()
     }
+
+#if DEBUG
+    enum DesignGraphState {
+        case readyToDownload
+        case downloading(Double)
+        case failed(String)
+    }
+
+    private init(designGraphState state: DesignGraphState) {
+        isInstalled = false
+        switch state {
+        case .readyToDownload:
+            break
+        case .downloading(let progress):
+            isDownloading = true
+            self.progress = min(max(progress, 0), 1)
+        case .failed(let message):
+            errorMessage = message
+        }
+        super.init()
+    }
+
+    @MainActor
+    static func designGraphFixture(_ state: DesignGraphState) -> ModelInstaller {
+        ModelInstaller(designGraphState: state)
+    }
+#endif
 
     static var installedModelURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -90,6 +119,11 @@ final class ModelInstaller: NSObject, ObservableObject {
         )
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: temporaryURL, to: destination)
+        Self.rememberValidation(
+            at: destination,
+            expectedSHA256: Self.expectedSHA256,
+            isValid: true
+        )
     }
 
     static func modelFileIsValid(
@@ -97,23 +131,21 @@ final class ModelInstaller: NSObject, ObservableObject {
         expectedSHA256: String = ModelInstaller.expectedSHA256
     ) -> Bool {
         guard FileManager.default.fileExists(atPath: url.path) else { return false }
-        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let values = try? url.resourceValues(forKeys: [
+            .fileSizeKey,
+            .contentModificationDateKey,
+            .fileResourceIdentifierKey,
+        ])
         let cacheKey = "\(url.path)|\(expectedSHA256)"
         let cached = cachedValidation(for: cacheKey)
         if cached?.fileSize == values?.fileSize,
-           cached?.modificationDate == values?.contentModificationDate {
+           cached?.modificationDate == values?.contentModificationDate,
+           cached?.fileResourceIdentifier == values?.fileResourceIdentifier.map(String.init(describing:)) {
             return cached?.isValid == true
         }
 
         let isValid = (try? sha256(of: url)) == expectedSHA256
-        cacheValidation(
-            CachedModelValidation(
-                fileSize: values?.fileSize,
-                modificationDate: values?.contentModificationDate,
-                isValid: isValid
-            ),
-            for: cacheKey
-        )
+        rememberValidation(at: url, expectedSHA256: expectedSHA256, isValid: isValid)
         return isValid
     }
 
@@ -131,19 +163,52 @@ final class ModelInstaller: NSObject, ObservableObject {
     private static func cachedValidation(for key: String) -> CachedModelValidation? {
         validationCacheLock.lock()
         defer { validationCacheLock.unlock() }
-        return validationCache[key]
+        if let cached = validationCache[key] { return cached }
+        guard let data = UserDefaults.standard.data(forKey: validationDefaultsKey),
+              let persisted = try? JSONDecoder().decode(
+                [String: CachedModelValidation].self,
+                from: data
+              ),
+              let cached = persisted[key] else { return nil }
+        validationCache[key] = cached
+        return cached
     }
 
     private static func cacheValidation(_ validation: CachedModelValidation, for key: String) {
         validationCacheLock.lock()
         validationCache[key] = validation
+        if let data = try? JSONEncoder().encode(validationCache) {
+            UserDefaults.standard.set(data, forKey: validationDefaultsKey)
+        }
         validationCacheLock.unlock()
+    }
+
+    private static func rememberValidation(
+        at url: URL,
+        expectedSHA256: String,
+        isValid: Bool
+    ) {
+        let values = try? url.resourceValues(forKeys: [
+            .fileSizeKey,
+            .contentModificationDateKey,
+            .fileResourceIdentifierKey,
+        ])
+        cacheValidation(
+            CachedModelValidation(
+                fileSize: values?.fileSize,
+                modificationDate: values?.contentModificationDate,
+                fileResourceIdentifier: values?.fileResourceIdentifier.map(String.init(describing:)),
+                isValid: isValid
+            ),
+            for: "\(url.path)|\(expectedSHA256)"
+        )
     }
 }
 
-private struct CachedModelValidation {
+private struct CachedModelValidation: Codable {
     let fileSize: Int?
     let modificationDate: Date?
+    let fileResourceIdentifier: String?
     let isValid: Bool
 }
 

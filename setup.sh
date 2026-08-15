@@ -8,7 +8,8 @@ MODELS_DIR="$SCRIPT_DIR/models"
 PARAKEET_VERSION="v0.5.0"
 PARAKEET_VERSION_NUMBER="${PARAKEET_VERSION#v}"
 MODEL_FILE="tdt-0.6b-v3-q5_k.gguf"
-MODEL_URL="https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/main/$MODEL_FILE"
+MODEL_REVISION="bf0af9f425fa01809cadec671b3cb672709d13e9"
+MODEL_URL="https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/$MODEL_REVISION/$MODEL_FILE"
 MODEL_SHA256="5ebd1d55609b5ad9dac1c457eeb87a9904f199d6fbbb738453182d010646c2e4"
 
 verify_sha256() {

@@ -63,7 +63,7 @@ enum TutorialTarget: Hashable {
 }
 
 struct TutorialTargetPreferenceKey: PreferenceKey {
-    static var defaultValue: [TutorialTarget: Anchor<CGRect>] = [:]
+    static let defaultValue: [TutorialTarget: Anchor<CGRect>] = [:]
 
     static func reduce(
         value: inout [TutorialTarget: Anchor<CGRect>],

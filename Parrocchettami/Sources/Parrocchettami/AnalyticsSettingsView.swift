@@ -283,7 +283,7 @@ struct AnalyticsSettingsView: View {
     ) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
+                .appIcon(.section, weight: .semibold)
                 .foregroundStyle(tint)
                 .frame(width: 34, height: 34)
                 .background(tint.opacity(0.12), in: Circle())

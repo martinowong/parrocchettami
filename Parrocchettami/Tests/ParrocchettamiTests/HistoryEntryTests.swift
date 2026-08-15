@@ -124,8 +124,8 @@ final class HistoryEntryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
         let manager = HistoryManager(storageURL: storageURL)
         let result = TranscriptionResult(text: "Example", words: [], frameSec: 0.08)
-        let first = manager.add(from: result, fileName: "First")
-        let second = manager.add(from: result, fileName: "Second")
+        let first = try XCTUnwrap(manager.add(from: result, fileName: "First"))
+        let second = try XCTUnwrap(manager.add(from: result, fileName: "Second"))
 
         manager.rename(first, to: "Renamed First")
 
@@ -138,13 +138,13 @@ final class HistoryEntryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
         let manager = HistoryManager(storageURL: storageURL)
         let result = TranscriptionResult(text: "Original", words: [], frameSec: 0.08)
-        let entry = manager.add(
+        let entry = try XCTUnwrap(manager.add(
             from: result,
             fileName: "Example",
             languageCode: "it",
             languageName: "Italian",
             sourceFileName: "meeting.wav"
-        )
+        ))
 
         manager.updateTranscript(entry, text: "Corrected", richTextData: Data([1, 2, 3]))
         manager.updatePresentation(entry, format: .srt, grouping: 0.8)
@@ -160,6 +160,194 @@ final class HistoryEntryTests: XCTestCase {
         XCTAssertEqual(reloaded?.sourceFileName, "meeting.wav")
     }
 
+    func testRichTextSaveDoesNotOverwriteCanonicalMarkdown() throws {
+        let storageURL = temporaryHistoryURL()
+        defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
+        let manager = HistoryManager(storageURL: storageURL)
+        let entry = try XCTUnwrap(manager.add(
+            from: TranscriptionResult(text: "Markdown correction", words: [], frameSec: 0.08),
+            fileName: "Example"
+        ))
+
+        XCTAssertTrue(manager.updateTranscript(
+            entry,
+            text: "Older rich text draft",
+            richTextData: Data([7, 8, 9]),
+            format: .rtf
+        ))
+
+        let reloaded = try XCTUnwrap(HistoryManager(storageURL: storageURL).entries.first)
+        XCTAssertEqual(reloaded.text, "Markdown correction")
+        XCTAssertEqual(reloaded.richTextData, Data([7, 8, 9]))
+    }
+
+    func testTranscriptEditDoesNotRewriteHistoryIndex() throws {
+        let storageURL = temporaryHistoryURL()
+        defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
+        let manager = HistoryManager(storageURL: storageURL)
+        let entry = try XCTUnwrap(manager.add(
+            from: TranscriptionResult(text: "Before", words: [], frameSec: 0.08),
+            fileName: "Example"
+        ))
+        let indexBefore = try Data(contentsOf: storageURL)
+
+        XCTAssertTrue(manager.updateTranscript(
+            entry,
+            text: "After",
+            richTextData: nil,
+            format: .markdown
+        ))
+
+        XCTAssertEqual(try Data(contentsOf: storageURL), indexBefore)
+        XCTAssertEqual(HistoryManager(storageURL: storageURL).entries.first?.text, "After")
+    }
+
+    func testFailedTranscriptWriteDoesNotPublishUnsavedState() throws {
+        let storageURL = temporaryHistoryURL()
+        let directory = storageURL.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manager = HistoryManager(storageURL: storageURL)
+        let entry = try XCTUnwrap(manager.add(
+            from: TranscriptionResult(text: "Persisted", words: [], frameSec: 0.08),
+            fileName: "Example"
+        ))
+        try FileManager.default.removeItem(at: directory)
+        try Data("blocks-directory-creation".utf8).write(to: directory)
+
+        let saved = manager.updateTranscript(
+            entry,
+            text: "Not persisted",
+            richTextData: nil,
+            format: .markdown
+        )
+
+        XCTAssertFalse(saved)
+        XCTAssertEqual(manager.entries.first?.text, "Persisted")
+        XCTAssertNotNil(manager.lastError)
+    }
+
+    func testMalformedEntryDoesNotInvalidateGoodHistory() throws {
+        let storageURL = temporaryHistoryURL()
+        defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(
+            at: storageURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let json = """
+        [
+          {
+            "id": "11111111-1111-1111-1111-111111111111",
+            "fileName": "valid.wav",
+            "text": "Valid transcript",
+            "words": [],
+            "frameSec": 0.08,
+            "date": 0
+          },
+          { "id": "broken", "text": 42 }
+        ]
+        """
+        try Data(json.utf8).write(to: storageURL)
+
+        let manager = HistoryManager(storageURL: storageURL)
+
+        XCTAssertEqual(manager.entries.map(\.fileName), ["valid.wav"])
+        XCTAssertNotNil(manager.lastError)
+        let preserved = try FileManager.default.contentsOfDirectory(
+            at: storageURL.deletingLastPathComponent(),
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertTrue(preserved.contains { $0.lastPathComponent.hasPrefix("history-quarantine-") })
+    }
+
+    func testUnreadableArchiveIsNeverOverwrittenByNewEntry() throws {
+        let storageURL = temporaryHistoryURL()
+        defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(
+            at: storageURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let damaged = Data("not-json-history".utf8)
+        try damaged.write(to: storageURL)
+        let manager = HistoryManager(storageURL: storageURL)
+
+        let added = manager.add(
+            from: TranscriptionResult(text: "New", words: [], frameSec: 0.08),
+            fileName: "New"
+        )
+
+        XCTAssertNil(added)
+        XCTAssertTrue(manager.unreadableArchiveIsProtected)
+        XCTAssertEqual(try Data(contentsOf: storageURL), damaged)
+    }
+
+    func testBackupCanRecoverAfterPrimaryArchiveIsDamaged() throws {
+        let storageURL = temporaryHistoryURL()
+        defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
+        let manager = HistoryManager(storageURL: storageURL)
+        _ = try XCTUnwrap(manager.add(
+            from: TranscriptionResult(text: "First", words: [], frameSec: 0.08),
+            fileName: "First"
+        ))
+        _ = try XCTUnwrap(manager.add(
+            from: TranscriptionResult(text: "Second", words: [], frameSec: 0.08),
+            fileName: "Second"
+        ))
+        try Data("damaged".utf8).write(to: storageURL, options: .atomic)
+
+        let recovering = HistoryManager(storageURL: storageURL)
+        XCTAssertTrue(recovering.recoveryAvailable)
+        XCTAssertTrue(recovering.recoverFromBackup())
+        XCTAssertEqual(recovering.entries.map(\.fileName), ["First"])
+    }
+
+    func testStartingFreshPreservesDamagedIndexAndEntryFiles() throws {
+        let storageURL = temporaryHistoryURL()
+        let directory = storageURL.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manager = HistoryManager(storageURL: storageURL)
+        _ = try XCTUnwrap(manager.add(
+            from: TranscriptionResult(text: "Recoverable", words: [], frameSec: 0.08),
+            fileName: "Recoverable"
+        ))
+        try Data("damaged-index".utf8).write(to: storageURL, options: .atomic)
+
+        let damagedManager = HistoryManager(storageURL: storageURL)
+        XCTAssertTrue(damagedManager.unreadableArchiveIsProtected)
+        XCTAssertTrue(damagedManager.startFreshHistoryPreservingUnreadableArchive())
+        XCTAssertTrue(damagedManager.entries.isEmpty)
+
+        let preserved = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertTrue(preserved.contains {
+            $0.lastPathComponent.hasPrefix("history-unreadable-")
+                && $0.pathExtension == "json"
+        })
+        XCTAssertTrue(preserved.contains {
+            $0.lastPathComponent.hasPrefix("history-unreadable-")
+                && $0.pathExtension == "entries"
+        })
+        XCTAssertTrue(HistoryManager(storageURL: storageURL).entries.isEmpty)
+    }
+
+    func testAudioDurationCanBeFilledAfterEntryCreation() throws {
+        let storageURL = temporaryHistoryURL()
+        defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
+        let manager = HistoryManager(storageURL: storageURL)
+        let entry = try XCTUnwrap(manager.add(
+            from: TranscriptionResult(text: "Example", words: [], frameSec: 0.08),
+            fileName: "Example"
+        ))
+
+        XCTAssertTrue(manager.updateAudioDuration(entry, duration: 42.5))
+
+        XCTAssertEqual(
+            HistoryManager(storageURL: storageURL).entries.first?.audioDuration,
+            42.5
+        )
+    }
+
     func testSpeakerAssignmentsPersistWithoutChangingOriginalWords() throws {
         let storageURL = temporaryHistoryURL()
         defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
@@ -168,14 +356,14 @@ final class HistoryEntryTests: XCTestCase {
             TimedWord(w: "Hello", start: 0, end: 0.3, conf: 0.9, speaker: 1),
             TimedWord(w: "there", start: 0.3, end: 0.6, conf: 0.9, speaker: 1),
         ]
-        let entry = manager.add(
+        let entry = try XCTUnwrap(manager.add(
             from: TranscriptionResult(
                 text: "**Speaker 1:** Hello there",
                 words: originalWords,
                 frameSec: 0.08
             ),
             fileName: "Interview"
-        )
+        ))
         let reassignedWords = [originalWords[0], TimedWord(
             w: "there",
             start: 0.3,
@@ -200,10 +388,10 @@ final class HistoryEntryTests: XCTestCase {
         let storageURL = temporaryHistoryURL()
         defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
         let manager = HistoryManager(storageURL: storageURL)
-        let entry = manager.add(
+        let entry = try XCTUnwrap(manager.add(
             from: TranscriptionResult(text: "Example", words: [], frameSec: 0.08),
             fileName: "Example"
-        )
+        ))
 
         manager.archive(entry)
         XCTAssertTrue(manager.entries.first?.isArchived == true)
@@ -217,7 +405,7 @@ final class HistoryEntryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: storageURL.deletingLastPathComponent()) }
         let manager = HistoryManager(storageURL: storageURL, retentionLimit: 2)
         let result = TranscriptionResult(text: "Example", words: [], frameSec: 0.08)
-        let archived = manager.add(from: result, fileName: "Archived")
+        let archived = try XCTUnwrap(manager.add(from: result, fileName: "Archived"))
         manager.archive(archived)
         _ = manager.add(from: result, fileName: "First")
         _ = manager.add(from: result, fileName: "Second")

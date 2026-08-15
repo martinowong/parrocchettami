@@ -99,7 +99,7 @@ private func convertOpusTo16kHzMonoWAV(
     }
 
     guard output.terminationStatus == 0 else {
-        let message = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = output.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
         throw AudioConversionError.opusdecFailed(output.terminationStatus, message)
     }
 
@@ -134,7 +134,7 @@ private func convertWithAfconvert(
     }
 
     guard output.terminationStatus == 0 else {
-        let message = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = output.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
         throw AudioConversionError.afconvertFailed(output.terminationStatus, message)
     }
 

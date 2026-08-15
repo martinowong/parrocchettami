@@ -12,6 +12,7 @@ struct AudioChunkingConfiguration {
     var minimumFinalDuration: TimeInterval = 15
     var analysisWindowDuration: TimeInterval = 0.5
     var silenceRMSThreshold: Float = 0.012
+    var forcedBoundaryOverlapDuration: TimeInterval = 1.5
 }
 
 func splitAudioForTranscription(
@@ -32,12 +33,14 @@ func splitAudioForTranscription(
           configuration.minimumFinalDuration.isFinite,
           configuration.analysisWindowDuration.isFinite,
           configuration.silenceRMSThreshold.isFinite,
+          configuration.forcedBoundaryOverlapDuration.isFinite,
           configuration.targetDuration > 0,
           configuration.maximumDuration >= configuration.targetDuration,
           configuration.minimumFinalDuration >= 0,
           configuration.minimumFinalDuration <= configuration.targetDuration,
           configuration.analysisWindowDuration > 0,
-          configuration.silenceRMSThreshold >= 0 else {
+          configuration.silenceRMSThreshold >= 0,
+          configuration.forcedBoundaryOverlapDuration >= 0 else {
         throw AudioChunkingError.invalidConfiguration
     }
 
@@ -55,53 +58,28 @@ func splitAudioForTranscription(
         1,
         Int(configuration.analysisWindowDuration * sampleRate)
     ))
+    let overlapFrames = AVAudioFramePosition(
+        min(
+            configuration.forcedBoundaryOverlapDuration,
+            configuration.maximumDuration / 2
+        ) * sampleRate
+    )
 
-    var chunks: [AudioChunk] = []
-    var writer: AVAudioFile?
+    guard let analysisBuffer = AVAudioPCMBuffer(
+        pcmFormat: format,
+        frameCapacity: analysisFrames
+    ) else {
+        throw AudioChunkingError.cannotAllocateBuffer
+    }
+
+    var boundaries: [(end: AVAudioFramePosition, forced: Bool)] = []
     var chunkStartFrame: AVAudioFramePosition = 0
-    var chunkFrameCount: AVAudioFramePosition = 0
-
-    func startWriter() throws -> AVAudioFile {
-        let chunkURL = outputDirectory.appendingPathComponent(
-            String(format: "transcription-chunk-%04d.wav", chunks.count + 1)
-        )
-        try? FileManager.default.removeItem(at: chunkURL)
-        return try AVAudioFile(
-            forWriting: chunkURL,
-            settings: input.fileFormat.settings,
-            commonFormat: format.commonFormat,
-            interleaved: format.isInterleaved
-        )
-    }
-
-    func finishChunk(_ chunkWriter: AVAudioFile) {
-        let duration = Double(chunkFrameCount) / sampleRate
-        chunks.append(AudioChunk(
-            url: chunkWriter.url,
-            startTime: Double(chunkStartFrame) / sampleRate,
-            duration: duration
-        ))
-        chunkStartFrame += chunkFrameCount
-        chunkFrameCount = 0
-    }
 
     while input.framePosition < input.length {
-        if writer == nil {
-            writer = try startWriter()
-        }
+        try input.read(into: analysisBuffer, frameCount: analysisFrames)
+        guard analysisBuffer.frameLength > 0 else { break }
 
-        guard let buffer = AVAudioPCMBuffer(
-            pcmFormat: format,
-            frameCapacity: analysisFrames
-        ) else {
-            throw AudioChunkingError.cannotAllocateBuffer
-        }
-
-        try input.read(into: buffer, frameCount: analysisFrames)
-        guard buffer.frameLength > 0 else { break }
-
-        try writer?.write(from: buffer)
-        chunkFrameCount += AVAudioFramePosition(buffer.frameLength)
+        let chunkFrameCount = input.framePosition - chunkStartFrame
 
         let reachedTarget = chunkFrameCount >= targetFrames
         let reachedMaximum = chunkFrameCount >= maximumFrames
@@ -110,24 +88,76 @@ func splitAudioForTranscription(
         let wouldCreateTinyFinalChunk = remainingFrames > 0
             && remainingFrames < minimumFinalFrames
         let foundQuietBoundary = reachedTarget
-            && audioRMS(buffer) <= configuration.silenceRMSThreshold
+            && audioRMS(analysisBuffer) <= configuration.silenceRMSThreshold
 
         if reachedEnd
             || (!wouldCreateTinyFinalChunk && (reachedMaximum || foundQuietBoundary)) {
-            if let writer {
-                finishChunk(writer)
-            }
-            writer = nil
+            boundaries.append((
+                end: input.framePosition,
+                forced: reachedMaximum && !foundQuietBoundary && !reachedEnd
+            ))
+            chunkStartFrame = input.framePosition
         }
     }
 
-    if let writer, chunkFrameCount > 0 {
-        finishChunk(writer)
+    if boundaries.last?.end != input.length {
+        boundaries.append((end: input.length, forced: false))
     }
 
-    guard !chunks.isEmpty else {
+    guard !boundaries.isEmpty else {
         throw AudioChunkingError.invalidAudio
     }
+
+    input.framePosition = 0
+    let writeCapacity = AVAudioFrameCount(min(maximumFrames, 65_536))
+    guard let writeBuffer = AVAudioPCMBuffer(
+        pcmFormat: format,
+        frameCapacity: writeCapacity
+    ) else {
+        throw AudioChunkingError.cannotAllocateBuffer
+    }
+
+    var chunks: [AudioChunk] = []
+    var previousEnd: AVAudioFramePosition = 0
+    var previousBoundaryWasForced = false
+    for (index, boundary) in boundaries.enumerated() {
+        let nominalStart = previousEnd
+        let start = previousBoundaryWasForced
+            ? max(0, nominalStart - overlapFrames)
+            : nominalStart
+        let frameCount = boundary.end - start
+        guard frameCount > 0 else { continue }
+
+        let chunkURL = outputDirectory.appendingPathComponent(
+            String(format: "transcription-chunk-%04d.wav", index + 1)
+        )
+        try? FileManager.default.removeItem(at: chunkURL)
+        let writer = try AVAudioFile(
+            forWriting: chunkURL,
+            settings: input.fileFormat.settings,
+            commonFormat: format.commonFormat,
+            interleaved: format.isInterleaved
+        )
+
+        input.framePosition = start
+        var remaining = frameCount
+        while remaining > 0 {
+            let requested = AVAudioFrameCount(min(AVAudioFramePosition(writeCapacity), remaining))
+            try input.read(into: writeBuffer, frameCount: requested)
+            guard writeBuffer.frameLength > 0 else { break }
+            try writer.write(from: writeBuffer)
+            remaining -= AVAudioFramePosition(writeBuffer.frameLength)
+        }
+
+        chunks.append(AudioChunk(
+            url: chunkURL,
+            startTime: Double(start) / sampleRate,
+            duration: Double(frameCount) / sampleRate
+        ))
+        previousEnd = boundary.end
+        previousBoundaryWasForced = boundary.forced
+    }
+
     return chunks
 }
 

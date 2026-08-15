@@ -9,7 +9,7 @@ struct HistoryEntry: Identifiable, Codable {
     let originalWords: [TimedWord]
     let frameSec: Double
     let date: Date
-    let audioDuration: TimeInterval?
+    var audioDuration: TimeInterval?
     var isArchived: Bool
     var languageCode: String
     var languageName: String
@@ -153,12 +153,38 @@ struct HistoryEntry: Identifiable, Codable {
     }()
 }
 
+private struct HistoryArchive: Codable {
+    let version: Int
+    let entries: [HistoryEntry]
+}
+
+private struct HistoryIndex: Codable {
+    static let currentVersion = 2
+
+    let version: Int
+    let entryIDs: [UUID]
+}
+
 class HistoryManager: ObservableObject {
     @Published var entries: [HistoryEntry] = []
     @Published private(set) var lastError: String?
+    @Published private(set) var recoveryAvailable = false
+    @Published private(set) var unreadableArchiveIsProtected = false
 
     private let storageURL: URL
     private var retentionLimit: Int
+
+    private var backupURL: URL {
+        storageURL.appendingPathExtension("bak")
+    }
+
+    private var entryDirectoryURL: URL {
+        storageURL.deletingPathExtension().appendingPathExtension("entries")
+    }
+
+    private func entryURL(for id: UUID) -> URL {
+        entryDirectoryURL.appendingPathComponent("\(id.uuidString).json")
+    }
 
     init(storageURL: URL? = nil, retentionLimit: Int? = nil) {
         self.retentionLimit = retentionLimit
@@ -191,7 +217,7 @@ class HistoryManager: ObservableObject {
         outputFormat: OutputFormat = .markdown,
         grouping: Double = 0.5,
         sourceFileName: String? = nil
-    ) -> HistoryEntry {
+    ) -> HistoryEntry? {
         let entry = HistoryEntry(
             id: UUID(),
             fileName: fileName,
@@ -206,88 +232,115 @@ class HistoryManager: ObservableObject {
             grouping: grouping,
             sourceFileName: sourceFileName
         )
-        entries.insert(entry, at: 0)
-        trimToRetentionLimit()
-        save()
-        return entry
+        var updatedEntries = entries
+        updatedEntries.insert(entry, at: 0)
+        trimToRetentionLimit(&updatedEntries)
+        return persist(updatedEntries, changedEntryIDs: [entry.id]) ? entry : nil
     }
 
-    func delete(_ entry: HistoryEntry) {
-        entries.removeAll { $0.id == entry.id }
-        save()
+    @discardableResult
+    func delete(_ entry: HistoryEntry) -> Bool {
+        var updatedEntries = entries
+        updatedEntries.removeAll { $0.id == entry.id }
+        return persist(updatedEntries, changedEntryIDs: [])
     }
 
-    func archive(_ entry: HistoryEntry) {
-        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+    @discardableResult
+    func archive(_ entry: HistoryEntry) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return false }
         var updatedEntries = entries
         updatedEntries[index].isArchived = true
-        entries = updatedEntries
-        save()
+        return persist(updatedEntries, changedEntryIDs: [entry.id])
     }
 
-    func restore(_ entry: HistoryEntry) {
-        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+    @discardableResult
+    func restore(_ entry: HistoryEntry) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return false }
         var updatedEntries = entries
         var restoredEntry = updatedEntries.remove(at: index)
         restoredEntry.isArchived = false
         updatedEntries.insert(restoredEntry, at: 0)
-        entries = updatedEntries
-        trimToRetentionLimit()
-        save()
+        trimToRetentionLimit(&updatedEntries)
+        return persist(updatedEntries, changedEntryIDs: [entry.id])
     }
 
-    func rename(_ entry: HistoryEntry, to newName: String) {
+    @discardableResult
+    func rename(_ entry: HistoryEntry, to newName: String) -> Bool {
         let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty,
-              let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+              let index = entries.firstIndex(where: { $0.id == entry.id }) else { return false }
 
         var updatedEntries = entries
         updatedEntries[index].fileName = trimmedName
-        entries = updatedEntries
-        save()
+        return persist(updatedEntries, changedEntryIDs: [entry.id])
     }
 
-    func updateTranscript(_ entry: HistoryEntry, text: String, richTextData: Data?) {
-        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+    @discardableResult
+    func updateTranscript(
+        _ entry: HistoryEntry,
+        text: String,
+        richTextData: Data?,
+        format: OutputFormat = .markdown
+    ) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return false }
         var updatedEntries = entries
-        updatedEntries[index].text = text
-        updatedEntries[index].richTextData = richTextData
-        entries = updatedEntries
-        save()
+        switch format {
+        case .markdown:
+            updatedEntries[index].text = text
+            if let richTextData {
+                updatedEntries[index].richTextData = richTextData
+            }
+        case .rtf:
+            updatedEntries[index].richTextData = richTextData
+        case .timestamped, .srt:
+            return true
+        }
+        return persist(updatedEntries, changedEntryIDs: [entry.id])
     }
 
+    @discardableResult
     func updateSpeakerAssignments(
         _ entry: HistoryEntry,
         text: String,
         words: [TimedWord]
-    ) {
-        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+    ) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return false }
         var updatedEntries = entries
         updatedEntries[index].text = text
         updatedEntries[index].words = words
         updatedEntries[index].richTextData = nil
-        entries = updatedEntries
-        save()
+        return persist(updatedEntries, changedEntryIDs: [entry.id])
     }
 
-    func updatePresentation(_ entry: HistoryEntry, format: OutputFormat, grouping: Double) {
-        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+    @discardableResult
+    func updatePresentation(_ entry: HistoryEntry, format: OutputFormat, grouping: Double) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return false }
         var updatedEntries = entries
         updatedEntries[index].outputFormat = format
         updatedEntries[index].grouping = grouping
-        entries = updatedEntries
-        save()
+        return persist(updatedEntries, changedEntryIDs: [entry.id])
     }
 
-    func updateRetentionLimit(_ newLimit: Int) {
+    @discardableResult
+    func updateRetentionLimit(_ newLimit: Int) -> Bool {
         retentionLimit = max(0, newLimit)
-        trimToRetentionLimit()
-        save()
+        var updatedEntries = entries
+        trimToRetentionLimit(&updatedEntries)
+        return persist(updatedEntries, changedEntryIDs: [])
     }
 
-    func clearAll() {
-        entries.removeAll()
-        save()
+    @discardableResult
+    func updateAudioDuration(_ entry: HistoryEntry, duration: TimeInterval) -> Bool {
+        guard duration.isFinite, duration > 0,
+              let index = entries.firstIndex(where: { $0.id == entry.id }) else { return false }
+        var updatedEntries = entries
+        updatedEntries[index].audioDuration = duration
+        return persist(updatedEntries, changedEntryIDs: [entry.id])
+    }
+
+    @discardableResult
+    func clearAll() -> Bool {
+        persist([])
     }
 
     private func load() {
@@ -295,36 +348,245 @@ class HistoryManager: ObservableObject {
 
         do {
             let data = try Data(contentsOf: storageURL)
-            entries = try JSONDecoder().decode([HistoryEntry].self, from: data)
-            trimToRetentionLimit()
-            lastError = nil
+            let decoded = try decodeArchive(data)
+            entries = decoded.entries
+            trimToRetentionLimit(&entries)
+            unreadableArchiveIsProtected = false
+            recoveryAvailable = FileManager.default.fileExists(atPath: backupURL.path)
+            if decoded.quarantinedEntries.isEmpty {
+                lastError = nil
+            } else {
+                let quarantineURL = try writeQuarantine(decoded.quarantinedEntries)
+                lastError = "Recovered \(decoded.entries.count) history entries and preserved \(decoded.quarantinedEntries.count) unreadable entry or entries at \(quarantineURL.lastPathComponent)."
+            }
         } catch {
-            lastError = "Cannot load transcription history: \(error.localizedDescription)"
+            unreadableArchiveIsProtected = true
+            recoveryAvailable = FileManager.default.fileExists(atPath: backupURL.path)
+            lastError = "History is unreadable and has been protected from overwrite: \(error.localizedDescription)"
         }
     }
 
-    private func save() {
+    @discardableResult
+    func recoverFromBackup() -> Bool {
+        guard recoveryAvailable else { return false }
         do {
-            try FileManager.default.createDirectory(
-                at: storageURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            setRestrictivePermissions(directory: storageURL.deletingLastPathComponent())
-            let data = try JSONEncoder().encode(entries)
-            try data.write(to: storageURL, options: .atomic)
+            let backupData = try Data(contentsOf: backupURL)
+            let decoded = try decodeArchive(backupData)
+            _ = try preserveCurrentArchive(suffix: "unreadable")
+            try backupData.write(to: storageURL, options: .atomic)
+            entries = decoded.entries
+            unreadableArchiveIsProtected = false
+            recoveryAvailable = true
             setRestrictiveFilePermissions()
             lastError = nil
+            return true
         } catch {
-            lastError = "Cannot save transcription history: \(error.localizedDescription)"
+            lastError = "Cannot recover history backup: \(error.localizedDescription)"
+            return false
         }
     }
 
-    private func trimToRetentionLimit() {
+    @discardableResult
+    func startFreshHistoryPreservingUnreadableArchive() -> Bool {
+        guard unreadableArchiveIsProtected else { return false }
+        do {
+            _ = try preserveCurrentArchive(suffix: "unreadable")
+            _ = try preserveCurrentEntryDirectory(suffix: "unreadable")
+            if FileManager.default.fileExists(atPath: storageURL.path) {
+                try FileManager.default.removeItem(at: storageURL)
+            }
+            unreadableArchiveIsProtected = false
+            return persist([])
+        } catch {
+            lastError = "Cannot preserve the unreadable history archive: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func persist(
+        _ updatedEntries: [HistoryEntry],
+        changedEntryIDs: Set<UUID>? = nil
+    ) -> Bool {
+        guard !unreadableArchiveIsProtected else {
+            lastError = "History was not changed because the unreadable archive must be recovered or preserved first."
+            return false
+        }
+
+        do {
+            let directory = storageURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: entryDirectoryURL, withIntermediateDirectories: true)
+            setRestrictivePermissions(directory: directory)
+            setRestrictivePermissions(directory: entryDirectoryURL)
+
+            let encoder = JSONEncoder()
+            for entry in updatedEntries {
+                let url = entryURL(for: entry.id)
+                guard changedEntryIDs == nil
+                        || changedEntryIDs?.contains(entry.id) == true
+                        || !FileManager.default.fileExists(atPath: url.path) else {
+                    continue
+                }
+                let data = try encoder.encode(entry)
+                if (try? Data(contentsOf: url)) == data { continue }
+                let backup = url.appendingPathExtension("bak")
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if FileManager.default.fileExists(atPath: backup.path) {
+                        try FileManager.default.removeItem(at: backup)
+                    }
+                    try FileManager.default.copyItem(at: url, to: backup)
+                }
+                try data.write(to: url, options: .atomic)
+                setRestrictiveFilePermissions(at: url)
+            }
+
+            let index = HistoryIndex(
+                version: HistoryIndex.currentVersion,
+                entryIDs: updatedEntries.map(\.id)
+            )
+            let entryOrderChanged = entries.map(\.id) != updatedEntries.map(\.id)
+            if entryOrderChanged || !storageUsesCurrentIndex() {
+                let data = try encoder.encode(index)
+
+                if FileManager.default.fileExists(atPath: storageURL.path) {
+                    if FileManager.default.fileExists(atPath: backupURL.path) {
+                        try FileManager.default.removeItem(at: backupURL)
+                    }
+                    try FileManager.default.copyItem(at: storageURL, to: backupURL)
+                }
+
+                try data.write(to: storageURL, options: .atomic)
+                setRestrictiveFilePermissions()
+            }
+            let retainedIDs = Set(updatedEntries.map(\.id))
+            for removedEntry in entries where !retainedIDs.contains(removedEntry.id) {
+                let url = entryURL(for: removedEntry.id)
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: url.appendingPathExtension("bak"))
+            }
+            entries = updatedEntries
+            recoveryAvailable = FileManager.default.fileExists(atPath: backupURL.path)
+            lastError = nil
+            return true
+        } catch {
+            lastError = "Cannot save transcription history: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func decodeArchive(
+        _ data: Data
+    ) throws -> (entries: [HistoryEntry], quarantinedEntries: [Any]) {
+        let root = try JSONSerialization.jsonObject(with: data)
+        let rawEntries: [Any]
+
+        if let index = root as? [String: Any],
+           let version = index["version"] as? Int,
+           version == HistoryIndex.currentVersion,
+           let rawIDs = index["entryIDs"] as? [String] {
+            var decodedEntries: [HistoryEntry] = []
+            var quarantinedEntries: [Any] = []
+            for rawID in rawIDs {
+                guard let id = UUID(uuidString: rawID) else {
+                    quarantinedEntries.append(["entryID": rawID, "reason": "Invalid identifier"])
+                    continue
+                }
+                let url = entryURL(for: id)
+                let backup = url.appendingPathExtension("bak")
+                if let entry = decodeEntry(at: url) ?? decodeEntry(at: backup) {
+                    decodedEntries.append(entry)
+                } else {
+                    quarantinedEntries.append(["entryID": rawID, "reason": "Unreadable entry file"])
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        let quarantineURL = uniquePreservationURL(
+                            suffix: "entry-\(id.uuidString)",
+                            pathExtension: "json"
+                        )
+                        try? FileManager.default.copyItem(at: url, to: quarantineURL)
+                    }
+                }
+            }
+            return (decodedEntries, quarantinedEntries)
+        } else if let legacyEntries = root as? [Any] {
+            rawEntries = legacyEntries
+        } else if let envelope = root as? [String: Any],
+                  let version = envelope["version"] as? Int,
+                  let envelopeEntries = envelope["entries"] as? [Any] {
+            guard version == 1 else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+            rawEntries = envelopeEntries
+        } else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+
+        var decodedEntries: [HistoryEntry] = []
+        var quarantinedEntries: [Any] = []
+        for rawEntry in rawEntries {
+            guard JSONSerialization.isValidJSONObject(rawEntry),
+                  let entryData = try? JSONSerialization.data(withJSONObject: rawEntry),
+                  let entry = try? JSONDecoder().decode(HistoryEntry.self, from: entryData) else {
+                quarantinedEntries.append(rawEntry)
+                continue
+            }
+            decodedEntries.append(entry)
+        }
+        return (decodedEntries, quarantinedEntries)
+    }
+
+    private func decodeEntry(at url: URL) -> HistoryEntry? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(HistoryEntry.self, from: data)
+    }
+
+    private func storageUsesCurrentIndex() -> Bool {
+        guard let data = try? Data(contentsOf: storageURL),
+              let root = try? JSONSerialization.jsonObject(with: data),
+              let index = root as? [String: Any],
+              let version = index["version"] as? Int else {
+            return false
+        }
+        return version == HistoryIndex.currentVersion && index["entryIDs"] is [String]
+    }
+
+    private func writeQuarantine(_ rawEntries: [Any]) throws -> URL {
+        let directory = storageURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = uniquePreservationURL(suffix: "quarantine", pathExtension: "json")
+        let data = try JSONSerialization.data(
+            withJSONObject: rawEntries,
+            options: [.prettyPrinted, .sortedKeys]
+        )
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    private func preserveCurrentArchive(suffix: String) throws -> URL? {
+        guard FileManager.default.fileExists(atPath: storageURL.path) else { return nil }
+        let url = uniquePreservationURL(suffix: suffix, pathExtension: "json")
+        try FileManager.default.copyItem(at: storageURL, to: url)
+        return url
+    }
+
+    private func preserveCurrentEntryDirectory(suffix: String) throws -> URL? {
+        guard FileManager.default.fileExists(atPath: entryDirectoryURL.path) else { return nil }
+        let url = uniquePreservationURL(suffix: suffix, pathExtension: "entries")
+        try FileManager.default.moveItem(at: entryDirectoryURL, to: url)
+        return url
+    }
+
+    private func uniquePreservationURL(suffix: String, pathExtension: String) -> URL {
+        storageURL.deletingLastPathComponent().appendingPathComponent(
+            "history-\(suffix)-\(UUID().uuidString).\(pathExtension)"
+        )
+    }
+
+    private func trimToRetentionLimit(_ candidateEntries: inout [HistoryEntry]) {
         guard retentionLimit > 0 else { return }
-        let activeEntries = entries.filter { !$0.isArchived }
+        let activeEntries = candidateEntries.filter { !$0.isArchived }
         guard activeEntries.count > retentionLimit else { return }
         let retainedActiveIDs = Set(activeEntries.prefix(retentionLimit).map(\.id))
-        entries.removeAll { !$0.isArchived && !retainedActiveIDs.contains($0.id) }
+        candidateEntries.removeAll { !$0.isArchived && !retainedActiveIDs.contains($0.id) }
     }
 
     private func setRestrictivePermissions(directory: URL) {
@@ -333,7 +595,11 @@ class HistoryManager: ObservableObject {
     }
 
     private func setRestrictiveFilePermissions() {
+        setRestrictiveFilePermissions(at: storageURL)
+    }
+
+    private func setRestrictiveFilePermissions(at url: URL) {
         let attrs: [FileAttributeKey: Any] = [.posixPermissions: NSNumber(value: 0o600)]
-        try? FileManager.default.setAttributes(attrs, ofItemAtPath: storageURL.path)
+        try? FileManager.default.setAttributes(attrs, ofItemAtPath: url.path)
     }
 }

@@ -45,10 +45,11 @@ User → SwiftUI App → parakeet-cli subprocess → GGUF model → JSON output 
 | Recording | `AudioRecorder.swift` | `AVAudioEngine` tap → CAF → `afconvert` → 16kHz mono WAV, peak level metering, pause/resume, CoreAudio mic enumeration |
 | Audio conversion | `AudioConverter.swift` | Format detection & conversion: OGG Opus/OPUS → `opusdec`; other formats → `afconvert` with a streaming AVFoundation fallback; output is 16kHz mono WAV |
 | Transcription | `Transcriber.swift` | Resource discovery (`bin/parakeet-cli` + `models/*.gguf`), subprocess orchestration (with cancel), JSON parsing, output formatting, language parameter |
-| Process runner | `ProcessRunner.swift` | `ProcessRunning` protocol + `ProcessRunner` implementation, cancellation support, `ProcessOutput` type |
+| Process runner | `ProcessRunner.swift` | `ProcessRunning` protocol + `ProcessRunner` implementation, sticky job cancellation, separate stdout/stderr, `ProcessOutput` type |
 | App updates | `AppUpdater.swift` | Sparkle framework integration for in-app update checks |
-| Model installer | `ModelInstaller.swift` | Downloads GGUF model from Hugging Face, verifies SHA256 checksum |
-| History | `HistoryManager.swift` | Persistent transcription history in `~/Library/Application Support/Parrocchettami/history.json`, Codable entries, CRUD operations |
+| Model installer | `ModelInstaller.swift` | Downloads GGUF from an immutable Hugging Face revision, verifies SHA256, persistently caches validation |
+| History | `HistoryManager.swift` | Small versioned index plus one atomic file per transcript, backup recovery, per-entry salvage, and CRUD operations |
+| Temporary recordings | `TemporaryRecordingStore.swift` | Owns microphone CAF/WAV URLs, retry/abandon cleanup, and stale-file cleanup |
 
 ### Data Flow
 
@@ -72,9 +73,10 @@ Transcriber.transcribe(fileURL:language:)        [async throws, cancellable]
     ▼
 ContentView stores in HistoryManager, passes to TranscriptView
     └── result.formatted(as: outputFormat, grouping: grouping)
-        ├── .plain     → text (editable with undo)
+        ├── .markdown  → rendered Markdown (editable with undo)
+        ├── .rtf       → native attributed text
         ├── .timestamped → [start-end] phrase\n
-        └── .srt       → SRT subtitle blocks
+        └── .srt       → punctuation-aware, wrapped subtitle blocks
 ```
 
 ## Key Types
@@ -113,10 +115,10 @@ ContentView stores in HistoryManager, passes to TranscriptView
 
 ### HistoryManager (ObservableObject)
 - `@Published entries: [HistoryEntry]` — persisted list
-- `add(from:fileName:audioDuration:)` — saves new entry, trims to 100 max
+- `add(from:fileName:audioDuration:)` — saves a new entry and applies the configured retention limit
 - `delete(_:)` — removes single entry
 - `clearAll()` — wipes all history
-- Persists to `~/Library/Application Support/Parrocchettami/history.json`
+- Persists an ordered v2 index to `history.json` and individual entries under `history.entries/`, with `.bak` recovery and malformed-entry quarantine. Legacy single-file arrays and v1 envelopes migrate on the next change.
 
 ### HistoryEntry (Codable, Identifiable)
 - `id: UUID, fileName, text, words: [TimedWord], frameSec, date, audioDuration`
@@ -124,7 +126,8 @@ ContentView stores in HistoryManager, passes to TranscriptView
 - `formattedDate: String` — short date/time for display
 
 ### OutputFormat (enum, CaseIterable)
-- `.plain` — "Plain Text"
+- `.markdown` — "Markdown"
+- `.rtf` — "Rich Text"
 - `.timestamped` — "Timestamped"
 - `.srt` — "SRT"
 
@@ -135,8 +138,8 @@ ContentView stores in HistoryManager, passes to TranscriptView
 
 ### ProcessRunner (ProcessRunning protocol)
 - `protocol ProcessRunning` — abstract interface for running subprocesses (enables testing)
-- `ProcessRunner` — `Process`-based implementation with cancellation via `Process.terminate()`
-- `ProcessOutput` — result value type: `terminationStatus`, `data`, computed `text`
+- `ProcessRunner` — `Process`-based implementation with cancellation that remains sticky across one logical multi-process job
+- `ProcessOutput` — result value type with separate `stdoutData` and `stderrData`
 - `ProcessRunnerError.cancelled` — thrown when `cancel()` is called
 
 ### AudioConverter
@@ -250,7 +253,7 @@ If you obtain a Developer ID, sign everything under one team identity and remove
 - Subprocesses receive restricted environments (no shell secrets inherited)
 - Transcription history is `chmod 600` on disk
 - System opusdec fallback is disabled during transcription (bundle only)
-- Model downloads are SHA256-verified before installation
+- Model downloads are SHA256-verified before installation and pinned to an immutable repository revision
 - `NSAppTransportSecurity` with `NSAllowsArbitraryLoads: false` is declared
 
 ## Known Limitations
@@ -258,9 +261,7 @@ If you obtain a Developer ID, sign everything under one team identity and remove
 - **Experimental speaker diarization** — the optional FluidAudio helper requires the user to choose 2–4 speakers; Parakeet TDT itself remains ASR-only
 - **No real-time transcription** — processes whole files (not streaming). `parakeet.cpp` supports streaming but not yet integrated.
 - **Single model** — hardcoded to `tdt-0.6b-v3-q5_k.gguf`. Changing models requires updating `modelSearchPaths()` in `Transcriber.swift` and `setup.sh`
-- **Sendable warnings** — `Transcriber.swift` has Swift 6 concurrency warnings around `outputBuffer` mutation in pipe handlers (safe in practice, needs `@Sendable` annotation for Swift 6)
 - **Unsigned app** — distributed without notarization; users must right-click → Open on first launch
-- **AVAsset.duration deprecated** — `ContentView.getDuration()` uses the deprecated `asset.duration` path; should migrate to `load(.duration)` async API
 
 ## Key Environment Variables
 

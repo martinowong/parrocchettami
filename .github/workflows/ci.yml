@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "codex/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: macos-14
+    timeout-minutes: 30
+    env:
+      PARROCCHETTAMI_DIARIZATION_MODELS_DIR: ${{ runner.temp }}/diarization-models
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Show Swift toolchain
+        run: swift --version
+
+      - name: Resolve packages
+        working-directory: Parrocchettami
+        run: swift package resolve
+
+      - name: Run unit tests
+        working-directory: Parrocchettami
+        run: swift test --parallel
+
+      - name: Check strict concurrency
+        working-directory: Parrocchettami
+        run: swift build -Xswiftc -strict-concurrency=complete
+
+      - name: Check shell scripts
+        run: bash -n setup.sh run.sh package-dmg.sh scripts/*.sh
+
+      - name: Build release app
+        working-directory: Parrocchettami
+        run: swift build -c release --product Parrocchettami
+
+      - name: Validate minimal app bundle
+        run: |
+          APP_BUNDLE="$RUNNER_TEMP/Parrocchettami.app"
+          mkdir -p "$APP_BUNDLE/Contents/MacOS"
+          cp Parrocchettami/.build/release/Parrocchettami "$APP_BUNDLE/Contents/MacOS/Parrocchettami"
+          plutil -create xml1 "$APP_BUNDLE/Contents/Info.plist"
+          plutil -insert CFBundlePackageType -string APPL "$APP_BUNDLE/Contents/Info.plist"
+          plutil -insert CFBundleExecutable -string Parrocchettami "$APP_BUNDLE/Contents/Info.plist"
+          plutil -insert CFBundleIdentifier -string com.parrocchettami.app "$APP_BUNDLE/Contents/Info.plist"
+          plutil -insert LSMinimumSystemVersion -string 14.0 "$APP_BUNDLE/Contents/Info.plist"
+          plutil -insert NSMicrophoneUsageDescription -string "Microphone access is required for recording." "$APP_BUNDLE/Contents/Info.plist"
+          scripts/validate-app-bundle.sh "$APP_BUNDLE"
+
+      - name: Restore diarization models
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PARROCCHETTAMI_DIARIZATION_MODELS_DIR }}
+          key: diarization-models-${{ runner.os }}-fluidaudio-0.15.5
+
+      - name: Prepare diarization model directory
+        run: mkdir -p "$PARROCCHETTAMI_DIARIZATION_MODELS_DIR"
+
+      - name: Run diarization regression
+        run: make test-diarization

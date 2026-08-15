@@ -1,7 +1,8 @@
 import Foundation
 import AVFoundation
+import Darwin
 
-class Transcriber: ObservableObject {
+class Transcriber: ObservableObject, @unchecked Sendable {
     @Published var cliReady = false
     @Published var isTranscribing = false
     @Published var transcriptionPhase: TranscriptionPhase = .idle
@@ -24,8 +25,7 @@ class Transcriber: ObservableObject {
         guard isTranscribing else { return }
         cancelLock.withLock { pendingCancel = true }
         processRunner.cancel()
-        isTranscribing = false
-        transcriptionPhase = .idle
+        transcriptionPhase = .stopping
         transcriptionProgress = nil
     }
 
@@ -52,10 +52,6 @@ class Transcriber: ObservableObject {
             parakeetVersion = "Unknown"
             return
         }
-        let engineVersion = await Self.readParakeetVersion(atPath: cliPath!)
-        parakeetVersion = engineVersion
-        log += "Version: \(engineVersion)\n"
-
         let modelCandidates = modelSearchPaths()
         log += "\nLooking for model:\n"
         for path in modelCandidates {
@@ -79,6 +75,12 @@ class Transcriber: ObservableObject {
         cliError = nil
         log += "\nCLI: \(cliPath!)\nModel: \(modelPath!)\nREADY."
         debugLog = log
+
+        let locatedCLIPath = cliPath!
+        let engineVersion = await Self.readParakeetVersion(atPath: locatedCLIPath)
+        guard cliPath == locatedCLIPath else { return }
+        parakeetVersion = engineVersion
+        debugLog += "\nVersion: \(engineVersion)"
     }
 
     func transcribe(
@@ -95,7 +97,9 @@ class Transcriber: ObservableObject {
         guard acquiredTranscriptionSlot else {
             throw TranscriberError.alreadyTranscribing
         }
+        processRunner.beginCancellationScope()
         defer {
+            processRunner.endCancellationScope()
             transcriptionLock.withLock { transcriptionInProgress = false }
         }
 
@@ -281,6 +285,9 @@ class Transcriber: ObservableObject {
             await MainActor.run {
                 debugLog = finalDebugLog
             }
+            if cancelLock.withLock({ pendingCancel }) {
+                throw TranscriberError.cancelled
+            }
             return result
         } catch ProcessRunnerError.cancelled {
             throw TranscriberError.cancelled
@@ -305,6 +312,9 @@ class Transcriber: ObservableObject {
             return (decoded.result, decoded.debugLog, false)
         }
 
+        if cancelLock.withLock({ pendingCancel }) {
+            throw TranscriberError.cancelled
+        }
         await MainActor.run { transcriptionPhase = .retryingOnCPU }
         var cpuEnvironment = minimalSubprocessEnvironment()
         cpuEnvironment["PARAKEET_DEVICE"] = "cpu"
@@ -373,21 +383,65 @@ class Transcriber: ObservableObject {
     }
 
     private static func readParakeetVersion(atPath path: String) async -> String {
-        let runner = ProcessRunner()
-        do {
-            let output = try await runner.run(
+        await Task.detached(priority: .utility) {
+            ProcessVersionProbe.firstOutputLine(
                 executableURL: URL(fileURLWithPath: path),
-                arguments: ["--version"]
-            )
-            guard output.terminationStatus == 0 else { return "Unknown" }
-            let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return "Unknown" }
-            return text.components(separatedBy: .newlines).first ?? text
-        } catch {
-            return "Unknown"
-        }
+                arguments: ["--version"],
+                timeout: 0.75
+            ) ?? "Unknown"
+        }.value
     }
 
+}
+
+enum ProcessVersionProbe {
+    static func firstOutputLine(
+        executableURL: URL,
+        arguments: [String],
+        timeout: TimeInterval
+    ) -> String? {
+        let process = Process()
+        let outputPipe = Pipe()
+
+        process.executableURL = executableURL
+        process.arguments = arguments
+        process.environment = minimalSubprocessEnvironment()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = outputPipe
+        process.standardError = FileHandle.nullDevice
+
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+
+        let deadline = Date().addingTimeInterval(max(0, timeout))
+        while process.isRunning, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+
+        let timedOut = process.isRunning
+        if timedOut {
+            process.terminate()
+            let terminationDeadline = Date().addingTimeInterval(0.2)
+            while process.isRunning, Date() < terminationDeadline {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            if process.isRunning {
+                Darwin.kill(process.processIdentifier, SIGKILL)
+            }
+        }
+
+        process.waitUntilExit()
+        guard !timedOut, process.terminationStatus == 0 else { return nil }
+
+        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        let text = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else { return nil }
+        return text.components(separatedBy: .newlines).first
+    }
 }
 
 enum ParakeetOutputDecoder {
@@ -400,7 +454,7 @@ enum ParakeetOutputDecoder {
     }
 
     static func decode(_ output: ProcessOutput) throws -> (result: TranscriptionResult, debugLog: String) {
-        let raw = output.text
+        let raw = output.stdoutText
         let sanitized = sanitizeJSONOutput(raw)
 
         let candidates = jsonObjects(in: sanitized)
@@ -408,10 +462,12 @@ enum ParakeetOutputDecoder {
         let detail = """
         Exit code: \(output.terminationStatus)
         JSON candidates found: \(candidates.count)
-        --- RAW FIRST 500 CHARS ---
+        --- STDOUT FIRST 500 CHARS ---
         \(String(raw.prefix(500)))
-        --- RAW LAST 500 CHARS ---
+        --- STDOUT LAST 500 CHARS ---
         \(String(raw.suffix(500)))
+        --- STDERR LAST 500 CHARS ---
+        \(String(output.stderrText.suffix(500)))
         """
 
         if output.terminationStatus != 0 {
@@ -702,6 +758,7 @@ enum TranscriptionPhase: Equatable {
     case retryingOnCPU
     case diarizing
     case formatting
+    case stopping
 
     var title: String {
         switch self {
@@ -721,6 +778,8 @@ enum TranscriptionPhase: Equatable {
             return "Identifying speakers"
         case .formatting:
             return "Formatting transcript"
+        case .stopping:
+            return "Stopping transcription"
         }
     }
 }
@@ -770,14 +829,9 @@ extension TranscriptionResult {
     static func merging(
         _ sections: [(result: TranscriptionResult, offset: TimeInterval)]
     ) -> TranscriptionResult {
-        let text = sections
-            .map(\.result.text)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-
-        let words = sections.flatMap { section in
-            section.result.words.map { word in
+        var words: [TimedWord] = []
+        for section in sections {
+            let adjusted = section.result.words.map { word in
                 TimedWord(
                     w: word.w,
                     start: word.start + section.offset,
@@ -786,6 +840,22 @@ extension TranscriptionResult {
                     speaker: word.speaker
                 )
             }
+            let duplicatePrefixCount = overlappingPrefixCount(
+                existing: words,
+                incoming: adjusted
+            )
+            words.append(contentsOf: adjusted.dropFirst(duplicatePrefixCount))
+        }
+
+        let text: String
+        if !words.isEmpty, sections.allSatisfy({ !$0.result.words.isEmpty }) {
+            text = words.map(\.w).joined(separator: " ")
+        } else {
+            text = sections
+                .map(\.result.text)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
         }
 
         return TranscriptionResult(
@@ -814,13 +884,21 @@ extension TranscriptionResult {
             }
             return out.trimmingCharacters(in: .whitespacesAndNewlines)
         case .srt:
-            let groups = groupWords(words, grouping: grouping)
+            let groups = subtitleGroups(words, grouping: grouping)
             var out = ""
             for (i, group) in groups.enumerated() {
+                let nextStart = groups.indices.contains(i + 1)
+                    ? groups[i + 1].first?.start
+                    : nil
+                let start = group.first!.start
+                let naturalEnd = min(group.last!.end, start + 7)
+                let extendedEnd = max(naturalEnd, start + 1)
+                let end = nextStart.map { min(extendedEnd, max(start + 0.1, $0 - 0.001)) }
+                    ?? extendedEnd
                 out += "\(i + 1)\n"
-                out += "\(srtTime(group.first!.start)) --> \(srtTime(group.last!.end))\n"
+                out += "\(srtTime(start)) --> \(srtTime(end))\n"
                 let speaker = group.first?.speaker.map { "Speaker \($0): " } ?? ""
-                out += "\(speaker)\(group.map(\.w).joined(separator: " "))\n\n"
+                out += "\(wrapSubtitle(speaker + group.map(\.w).joined(separator: " ")))\n\n"
             }
             return out.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -852,6 +930,88 @@ extension TranscriptionResult {
         }
         if !current.isEmpty { groups.append(current) }
         return groups
+    }
+
+    private func subtitleGroups(_ words: [TimedWord], grouping: Double) -> [[TimedWord]] {
+        let maxGap = 0.1 + grouping * 2.9
+        let maxWords = max(1, Int(1 + grouping * 29))
+        var groups: [[TimedWord]] = []
+        var current: [TimedWord] = []
+
+        for word in words {
+            guard let first = current.first, let last = current.last else {
+                current = [word]
+                continue
+            }
+
+            let gap = word.start - last.end
+            let candidateText = (current + [word]).map(\.w).joined(separator: " ")
+            let candidateDuration = max(word.end - first.start, 0.1)
+            let durationCharacterLimit = max(42, Int(candidateDuration * 20))
+            let speakerChanged = last.speaker != nil
+                && word.speaker != nil
+                && last.speaker != word.speaker
+            let sentenceEnded = last.w.last.map { ".!?".contains($0) } == true
+            let shouldBreak = gap > maxGap
+                || current.count >= maxWords
+                || speakerChanged
+                || candidateDuration > 7
+                || candidateText.count > 84
+                || (candidateText.count > durationCharacterLimit && current.count >= 4)
+                || (sentenceEnded && current.count >= 3)
+
+            if shouldBreak {
+                groups.append(current)
+                current = [word]
+            } else {
+                current.append(word)
+            }
+        }
+        if !current.isEmpty { groups.append(current) }
+        return groups
+    }
+
+    private func wrapSubtitle(_ text: String, lineLimit: Int = 42) -> String {
+        let words = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !words.isEmpty else { return "" }
+        let singleLine = words.joined(separator: " ")
+        guard singleLine.count > lineLimit, words.count > 1 else { return singleLine }
+
+        let candidates = (1..<words.count).map { split -> (String, String) in
+            (
+                words[..<split].joined(separator: " "),
+                words[split...].joined(separator: " ")
+            )
+        }
+        let best = candidates.min { lhs, rhs in
+            let lhsOverflow = max(0, lhs.0.count - lineLimit) + max(0, lhs.1.count - lineLimit)
+            let rhsOverflow = max(0, rhs.0.count - lineLimit) + max(0, rhs.1.count - lineLimit)
+            if lhsOverflow != rhsOverflow { return lhsOverflow < rhsOverflow }
+            return abs(lhs.0.count - lhs.1.count) < abs(rhs.0.count - rhs.1.count)
+        }
+        guard let best else { return singleLine }
+        return "\(best.0)\n\(best.1)"
+    }
+
+    private static func overlappingPrefixCount(
+        existing: [TimedWord],
+        incoming: [TimedWord]
+    ) -> Int {
+        guard let previousEnd = existing.last?.end,
+              let incomingStart = incoming.first?.start,
+              incomingStart <= previousEnd + 0.5 else { return 0 }
+
+        let maximum = min(12, min(existing.count, incoming.count))
+        for count in stride(from: maximum, through: 1, by: -1) {
+            let suffix = existing.suffix(count).map { normalizedWord($0.w) }
+            let prefix = incoming.prefix(count).map { normalizedWord($0.w) }
+            if suffix.elementsEqual(prefix) { return count }
+        }
+        return 0
+    }
+
+    private static func normalizedWord(_ word: String) -> String {
+        word.lowercased().trimmingCharacters(in: .punctuationCharacters)
     }
 
     func speakerFormattedText(markdown: Bool) -> String {

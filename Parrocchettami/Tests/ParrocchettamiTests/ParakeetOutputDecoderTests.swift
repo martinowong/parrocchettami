@@ -1,7 +1,42 @@
 import XCTest
 @testable import Parrocchettami
 
+final class ProcessVersionProbeTests: XCTestCase {
+    func testReturnsFirstOutputLine() {
+        XCTAssertEqual(
+            ProcessVersionProbe.firstOutputLine(
+                executableURL: URL(fileURLWithPath: "/usr/bin/printf"),
+                arguments: ["1.2.3\nextra"],
+                timeout: 1
+            ),
+            "1.2.3"
+        )
+    }
+
+    func testTerminatesAProbeThatDoesNotExit() {
+        let startedAt = Date()
+        let result = ProcessVersionProbe.firstOutputLine(
+            executableURL: URL(fileURLWithPath: "/bin/sleep"),
+            arguments: ["5"],
+            timeout: 0.05
+        )
+
+        XCTAssertNil(result)
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 1.5)
+    }
+}
+
 final class ParakeetOutputDecoderTests: XCTestCase {
+    func testDecoderNeverTreatsStderrLogsAsTranscriptJSON() {
+        let stderr = #"{"text":"diagnostic text","words":[]}"#
+        let output = ProcessOutput(
+            terminationStatus: 0,
+            stdoutData: Data(),
+            stderrData: Data(stderr.utf8)
+        )
+
+        XCTAssertThrowsError(try ParakeetOutputDecoder.decode(output))
+    }
     func testRecognizesMetalOutOfMemoryFailure() {
         let raw = """
         ggml_metal_device_init: GPU name: MTL0 (Apple M1)

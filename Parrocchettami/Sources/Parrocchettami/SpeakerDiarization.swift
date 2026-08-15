@@ -93,7 +93,7 @@ final class SpeakerDiarizationService {
         )
         guard output.terminationStatus == 0 else {
             throw SpeakerDiarizationError.helperFailed(
-                output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                output.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
             )
         }
         guard let data = try? Data(contentsOf: outputURL),

@@ -16,8 +16,8 @@ struct TranscriptView: View {
     let onCopy: (String) -> Void
     let onSave: (String, OutputFormat, Data?) -> Void
     let onRename: (String) -> Void
-    let onPersistEdits: (String, Data?) -> Void
-    let onPersistSpeakerAssignments: (String, [TimedWord]) -> Void
+    let onPersistEdits: (String, Data?, OutputFormat) -> String?
+    let onPersistSpeakerAssignments: (String, [TimedWord]) -> String?
     let onPresentationChange: (OutputFormat, Double) -> Void
     var tutorialStep: TutorialStep? = nil
 
@@ -45,6 +45,9 @@ struct TranscriptView: View {
     @State private var lastSavedText = ""
     @State private var lastSavedRichTextData: Data?
     @State private var autosaveTask: Task<Void, Never>?
+    @State private var saveError: String?
+    @State private var speakerSaveNeedsRetry = false
+    @State private var showsMarkdownRepair = false
     @FocusState private var isFocused: Bool
     @FocusState private var isSearchFocused: Bool
     @FocusState private var isTitleFocused: Bool
@@ -79,7 +82,7 @@ struct TranscriptView: View {
     }
 
     private var lowConfidenceCount: Int {
-        ConfidenceReview.lowConfidenceWords(in: result.words).count
+        ConfidenceReview.issues(in: editedText, words: activeSpeakerWords).count
     }
 
     private var speakerCount: Int {
@@ -125,10 +128,14 @@ struct TranscriptView: View {
         showConfidenceReview || tutorialStep == .review
     }
 
+    private var markdownRepairPlan: MarkdownRepairPlan {
+        MarkdownRepair.plan(for: outputFormat == .markdown ? editedText : "")
+    }
+
     private var currentConfidenceWord: TimedWord? {
-        let words = ConfidenceReview.lowConfidenceWords(in: result.words)
-        guard words.indices.contains(currentConfidenceIssueIndex) else { return nil }
-        return words[currentConfidenceIssueIndex]
+        let issues = ConfidenceReview.issues(in: editedText, words: activeSpeakerWords)
+        guard issues.indices.contains(currentConfidenceIssueIndex) else { return nil }
+        return issues[currentConfidenceIssueIndex].word
     }
 
     var body: some View {
@@ -237,12 +244,22 @@ struct TranscriptView: View {
             autosaveTask?.cancel()
             persistEditsIfNeeded()
         }
+        .alert("Markdown issues", isPresented: $showsMarkdownRepair) {
+            if markdownRepairPlan.hasAutomaticRepairs {
+                Button("Repair Duplicated Markers") {
+                    applyMarkdownRepair()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(markdownRepairMessage)
+        }
     }
 
     private var searchBar: some View {
         HStack(spacing: 8 * interfaceZoom) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13 * interfaceZoom, weight: .medium))
+                .appIcon(.inline, weight: .medium)
                 .foregroundStyle(.secondary)
             TextField("Find in transcript", text: $searchText)
                 .textFieldStyle(.plain)
@@ -296,55 +313,86 @@ struct TranscriptView: View {
         .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
+    @ViewBuilder
     private var textArea: some View {
+        if isEditableFormat && isEditing {
+            editingTextArea
+        } else {
+            scrollableTranscriptArea
+        }
+    }
+
+    private var editingTextArea: some View {
+        VStack(spacing: 0) {
+            pinnedDocumentContextTools
+
+            VStack(alignment: .leading, spacing: 0) {
+                documentHeader
+                Divider()
+                    .padding(.top, 18)
+                    .padding(.bottom, 22)
+
+                transcriptEditor
+            }
+            .padding(24)
+            .frame(maxWidth: 860, maxHeight: .infinity, alignment: .topLeading)
+            .background(
+                Color(nsColor: .textBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.primary.opacity(0.11), lineWidth: 1)
+            }
+            .padding(.horizontal, 30)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .frame(minHeight: 320, maxHeight: .infinity)
+    }
+
+    private var transcriptEditor: some View {
+        RichTextEditor(
+            text: $editedText,
+            action: $pendingRichTextAction,
+            selectedRange: $editorSelection,
+            canUndo: $canUndo,
+            isEditable: isEditing,
+            searchText: searchText,
+            currentSearchMatchIndex: searchNavigation.currentIndex,
+            allowsRichText: outputFormat == .rtf,
+            initialRTFData: richTextData ?? initialRichTextData,
+            showsConfidenceReview: confidenceReviewIsVisible,
+            currentConfidenceIssueIndex: currentConfidenceIssueIndex,
+            confidenceWords: activeSpeakerWords,
+            speakerAssignmentFallbackText: result.text,
+            onFormattingChange: {
+                hasEdits = true
+                scheduleAutosave()
+            },
+            onRichTextChange: {
+                richTextData = $0
+                scheduleAutosave()
+            },
+            onSpeakerAssignmentChange: { text, words in
+                applyPersistedSpeakerAssignment(text: text, words: words)
+            }
+        )
+        .focused($isFocused)
+        .accessibilityLabel("Transcript editor")
+        .frame(maxWidth: .infinity, minHeight: 280, maxHeight: .infinity)
+    }
+
+    private var scrollableTranscriptArea: some View {
         ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     documentHeader
                     Divider()
                         .padding(.top, 18)
-                        .padding(.bottom, (isEditing || confidenceReviewIsVisible) ? 12 : 22)
+                        .padding(.bottom, 22)
 
-                    if isEditing || confidenceReviewIsVisible {
-                        documentContextTools
-                            .padding(.bottom, 14)
-                    }
-
-                    Group {
-                        if isEditableFormat && isEditing {
-                            RichTextEditor(
-                                text: $editedText,
-                                action: $pendingRichTextAction,
-                                selectedRange: $editorSelection,
-                                canUndo: $canUndo,
-                                isEditable: isEditing,
-                                searchText: searchText,
-                                currentSearchMatchIndex: searchNavigation.currentIndex,
-                                allowsRichText: outputFormat == .rtf,
-                                initialRTFData: richTextData ?? initialRichTextData,
-                                showsConfidenceReview: confidenceReviewIsVisible,
-                                currentConfidenceIssueIndex: currentConfidenceIssueIndex,
-                                confidenceWords: activeSpeakerWords,
-                                speakerAssignmentFallbackText: result.text,
-                                onFormattingChange: {
-                                    hasEdits = true
-                                    scheduleAutosave()
-                                },
-                                onRichTextChange: {
-                                    richTextData = $0
-                                    scheduleAutosave()
-                                },
-                                onSpeakerAssignmentChange: { text, words in
-                                    applyPersistedSpeakerAssignment(text: text, words: words)
-                                }
-                            )
-                                .focused($isFocused)
-                                .accessibilityLabel(isEditing ? "Transcript editor" : "Transcript")
-                                .frame(minHeight: 280)
-                        } else {
-                            transcriptText(isEditableFormat ? displayText : formattedText)
-                        }
-                    }
+                    transcriptText(isEditableFormat ? displayText : formattedText)
                     .textSelection(.enabled)
                     .accessibilityLabel("Transcript")
                 }
@@ -365,14 +413,33 @@ struct TranscriptView: View {
                     scrollProxy.scrollTo(targetID, anchor: .center)
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if confidenceReviewIsVisible {
+                    pinnedDocumentContextTools
+                }
+            }
         }
         .frame(minHeight: 320, maxHeight: .infinity)
+    }
+
+    private var pinnedDocumentContextTools: some View {
+        documentContextTools
+            .padding(.horizontal, 30)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 920)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+            .overlay(alignment: .bottom) {
+                Divider()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Transcript editing toolbar")
     }
 
     private var documentHeader: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: outputFormat == .srt ? "captions.bubble" : "text.quote")
-                .font(.system(size: 18 * interfaceZoom, weight: .semibold))
+                .appIcon(.section, weight: .semibold)
                 .foregroundStyle(.tint)
                 .frame(width: 34 * interfaceZoom, height: 34 * interfaceZoom)
                 .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -402,12 +469,23 @@ struct TranscriptView: View {
             Spacer()
 
             if hasEdits {
-                Label(isSaving ? "Saving…" : "Saved", systemImage: isSaving ? "arrow.triangle.2.circlepath" : "checkmark.circle")
+                if saveError != nil {
+                    HStack(spacing: 6) {
+                        Label("Couldn’t save", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                        Button("Retry", action: retrySave)
+                            .buttonStyle(.borderless)
+                    }
                     .font(.system(size: 11 * interfaceZoom, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(.quaternary.opacity(0.7), in: Capsule())
+                    .help(saveError ?? "The transcript could not be saved.")
+                } else {
+                    Label(isSaving ? "Saving…" : "Saved", systemImage: isSaving ? "arrow.triangle.2.circlepath" : "checkmark.circle")
+                        .font(.system(size: 11 * interfaceZoom, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(.quaternary.opacity(0.7), in: Capsule())
+                }
             }
         }
     }
@@ -494,7 +572,7 @@ struct TranscriptView: View {
                 ? NSRange(ranges[index], in: renderedText)
                 : nil
         } else if confidenceReviewIsVisible {
-            let ranges = ConfidenceReview.ranges(in: renderedText, words: result.words)
+            let ranges = ConfidenceReview.ranges(in: renderedText, words: activeSpeakerWords)
             targetRange = ranges.indices.contains(currentConfidenceIssueIndex)
                 ? NSRange(ranges[currentConfidenceIssueIndex], in: renderedText)
                 : nil
@@ -549,33 +627,8 @@ struct TranscriptView: View {
         .help("Copy transcript to clipboard")
     }
 
-    private var formattingButtons: some View {
-        HStack(spacing: 4) {
-            formatButton("bold", label: "Bold", action: .bold)
-            formatButton("italic", label: "Italic", action: .italic)
-            if outputFormat == .rtf {
-                formatButton("underline", label: "Underline", action: .underline)
-            }
-        }
-    }
-
-    private func formatButton(_ symbol: String, label: String, action: RichTextAction) -> some View {
-        Button {
-            applyFormatting(action)
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 13 * interfaceZoom, weight: .semibold))
-                .frame(width: 26 * interfaceZoom, height: 26 * interfaceZoom)
-        }
-        .modifier(AdaptiveGlassButtonStyle())
-        .buttonBorderShape(.roundedRectangle(radius: 7))
-        .popButtonPressEffect()
-        .accessibilityLabel(label)
-        .help(label)
-    }
-
-    private func applyFormatting(_ action: RichTextAction) {
-        pendingRichTextAction = action
+    private func applyFormatting(_ style: EditorFormattingStyle) {
+        pendingRichTextAction = .format(style, selection: editorSelection)
     }
 
     private func highlightedTranscript(_ text: String) -> AttributedString {
@@ -599,7 +652,7 @@ struct TranscriptView: View {
         if confidenceReviewIsVisible {
             ConfidenceReview.applyHighlights(
                 to: &attributed,
-                words: result.words,
+                words: activeSpeakerWords,
                 currentIssueIndex: currentConfidenceIssueIndex
             )
         }
@@ -694,9 +747,16 @@ struct TranscriptView: View {
                         toggleConfidenceReview()
                     }
                 }
+                if outputFormat == .markdown, markdownRepairPlan.hasIssues {
+                    Divider()
+                    Button("Review Markdown Issues…") {
+                        showsMarkdownRepair = true
+                    }
+                }
             } label: {
                 Image(systemName: "ellipsis")
-                    .frame(width: 18 * interfaceZoom, height: 18 * interfaceZoom)
+                    .appIcon(.control, weight: .medium)
+                    .frame(width: 28 * interfaceZoom, height: 28 * interfaceZoom)
             }
             .buttonStyle(.bordered)
             .controlSize(.regular)
@@ -722,8 +782,8 @@ struct TranscriptView: View {
     private var editButton: some View {
         Button(action: toggleEditing) {
             Image(systemName: isEditing ? "checkmark" : "pencil")
-                .font(.system(size: 13 * interfaceZoom, weight: .medium))
-                .frame(width: 18 * interfaceZoom, height: 18 * interfaceZoom)
+                .appIcon(.control, weight: .medium)
+                .frame(width: 28 * interfaceZoom, height: 28 * interfaceZoom)
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)
@@ -751,100 +811,13 @@ struct TranscriptView: View {
     private var searchButton: some View {
         Button(action: showSearch ? closeSearch : openSearch) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13 * interfaceZoom, weight: .medium))
-                .frame(width: 18 * interfaceZoom, height: 18 * interfaceZoom)
+                .appIcon(.control, weight: .medium)
+                .frame(width: 28 * interfaceZoom, height: 28 * interfaceZoom)
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)
         .help("Find in transcript (⌘F)")
         .accessibilityLabel(showSearch ? "Close transcript search" : "Find in transcript")
-    }
-
-    private var editingTools: some View {
-        HStack(spacing: 8) {
-            if isEditableFormat {
-                formattingButtons
-
-                Divider()
-                    .frame(height: 22)
-            }
-
-            Button(action: undo) {
-                Image(systemName: "arrow.uturn.backward")
-            }
-            .modifier(AdaptiveGlassButtonStyle())
-            .popButtonPressEffect()
-            .disabled(!canUndo)
-            .help("Undo edit")
-            .accessibilityLabel("Undo transcript edit")
-
-            Button(action: resetEdits) {
-                Image(systemName: "arrow.counterclockwise")
-            }
-            .modifier(AdaptiveGlassButtonStyle())
-            .popButtonPressEffect()
-            .disabled(!hasEdits)
-            .help("Reset to original")
-            .accessibilityLabel("Reset transcript to original")
-        }
-    }
-
-    private var speakerAssignmentMenu: some View {
-        Menu {
-            Button(action: {}) {
-                Label(speakerAssignmentPrompt, systemImage: "info.circle")
-            }
-            .disabled(true)
-
-            Divider()
-
-            ForEach(availableSpeakerIDs, id: \.self) { speakerID in
-                Button {
-                    assignSelectedText(to: speakerID)
-                } label: {
-                    if selectedSpeakerIDs == [speakerID] {
-                        Label("Speaker \(speakerID)", systemImage: "checkmark")
-                    } else {
-                        Text("Speaker \(speakerID)")
-                    }
-                }
-                .disabled(speakerActionsUnavailable)
-            }
-
-            if !availableSpeakerIDs.isEmpty {
-                Divider()
-            }
-
-            Button {
-                assignSelectedText(to: nextSpeakerID)
-            } label: {
-                Label("Create Speaker \(nextSpeakerID)", systemImage: "person.badge.plus")
-            }
-            .disabled(speakerActionsUnavailable)
-
-            Button {
-                assignSelectedText(to: nil)
-            } label: {
-                Label("Remove Speaker Assignment", systemImage: "person.crop.circle.badge.minus")
-            }
-            .disabled(speakerActionsUnavailable)
-        } label: {
-            Label(speakerAssignmentLabel, systemImage: "person.2")
-                .font(.system(size: 12 * interfaceZoom, weight: .medium))
-        }
-        .modifier(AdaptiveGlassButtonStyle())
-        .fixedSize()
-        .help(speakerAssignmentHelp)
-        .accessibilityLabel("Assign selected text to a speaker")
-        .accessibilityValue("\(selectedSpeakerWordIndices.count) selected words")
-        .accessibilityHint(speakerAssignmentHelp)
-    }
-
-    private var speakerAssignmentLabel: String {
-        if selectedSpeakerIDs.count == 1, let speaker = selectedSpeakerIDs.first {
-            return "Speaker \(speaker)"
-        }
-        return "Assign speaker"
     }
 
     private var speakerAssignmentHelp: String {
@@ -877,23 +850,18 @@ struct TranscriptView: View {
     private var documentContextTools: some View {
         VStack(alignment: .leading, spacing: 8 * interfaceZoom) {
             if isEditing {
-                HStack(spacing: 10 * interfaceZoom) {
-                    Label(
-                        outputFormat == .markdown ? "Editing Markdown source" : "Editing Rich Text",
-                        systemImage: outputFormat == .markdown ? "chevron.left.forwardslash.chevron.right" : "textformat"
-                    )
-                    .font(.system(size: 12 * interfaceZoom, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-
-                    Spacer(minLength: 8 * interfaceZoom)
-                    editingTools
-                        .layoutPriority(1)
-                }
-                .padding(.horizontal, 2 * interfaceZoom)
-                .padding(.vertical, 2 * interfaceZoom)
-
-                speakerCorrectionBar
+                TranscriptEditingToolbar(
+                    outputFormat: outputFormat,
+                    speakerAssignment: contextualSpeakerAssignment,
+                    canUndo: canUndo,
+                    hasEdits: hasEdits,
+                    hasMarkdownIssues: outputFormat == .markdown && markdownRepairPlan.hasIssues,
+                    onFormat: applyFormatting,
+                    onUndo: undo,
+                    onReset: resetEdits,
+                    onRepairMarkdown: { showsMarkdownRepair = true },
+                    onAssignSpeaker: assignSelectedText
+                )
             }
 
             if confidenceReviewIsVisible, lowConfidenceCount > 0 {
@@ -902,100 +870,35 @@ struct TranscriptView: View {
         }
     }
 
-    private var speakerCorrectionBar: some View {
-        HStack(spacing: 10 * interfaceZoom) {
-            Label("Speaker correction", systemImage: "person.2")
-                .font(.system(size: 12 * interfaceZoom, weight: .semibold))
-                .foregroundStyle(.secondary)
+    private var showsContextualSpeakerAssignment: Bool {
+        isEditing
+            && editorSelection.location != NSNotFound
+            && editorSelection.length > 0
+            && !activeSpeakerWords.isEmpty
+    }
 
-            Text(speakerLayoutIsIntact
-                 ? "Select transcript words, then assign their speaker."
-                 : "Reset transcript edits before changing speaker assignments.")
-                .font(.system(size: 11 * interfaceZoom))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            Spacer(minLength: 8 * interfaceZoom)
-
-            speakerAssignmentMenu
-        }
-        .padding(.horizontal, 10 * interfaceZoom)
-        .padding(.vertical, 8 * interfaceZoom)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.accentColor.opacity(0.16), lineWidth: 1)
-        }
+    private var contextualSpeakerAssignment: SpeakerAssignmentToolbarState? {
+        guard showsContextualSpeakerAssignment else { return nil }
+        return SpeakerAssignmentToolbarState(
+            availableSpeakerIDs: availableSpeakerIDs,
+            selectedSpeakerIDs: selectedSpeakerIDs,
+            selectedWordCount: selectedSpeakerWordIndices.count,
+            nextSpeakerID: nextSpeakerID,
+            actionsAreUnavailable: speakerActionsUnavailable,
+            prompt: speakerAssignmentPrompt,
+            help: speakerAssignmentHelp
+        )
     }
 
     private var confidenceReviewBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10 * interfaceZoom) {
-                confidenceReviewSummary
-                Spacer(minLength: 8 * interfaceZoom)
-                confidenceReviewNavigation
-            }
-            VStack(alignment: .leading, spacing: 8 * interfaceZoom) {
-                confidenceReviewSummary
-                confidenceReviewNavigation
-            }
-        }
-        .padding(.horizontal, 10 * interfaceZoom)
-        .padding(.vertical, 8 * interfaceZoom)
-        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.orange.opacity(0.22), lineWidth: 1)
-        }
-        .accessibilityElement(children: .contain)
-        .tutorialTarget(.confidence)
-    }
-
-    private var confidenceReviewSummary: some View {
-        HStack(spacing: 8 * interfaceZoom) {
-            Label("Review uncertain words", systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 12 * interfaceZoom, weight: .semibold))
-                .foregroundStyle(.orange)
-
-            Text("\(currentConfidenceIssueIndex + 1) of \(lowConfidenceCount)")
-                .font(.system(size: 11 * interfaceZoom).monospacedDigit())
-                .foregroundStyle(.secondary)
-
-            if let currentConfidenceWord {
-                Text("“\(currentConfidenceWord.w.trimmingCharacters(in: .whitespacesAndNewlines))”")
-                    .font(.system(size: 12 * interfaceZoom, weight: .medium))
-                    .lineLimit(1)
-                Text("\(Int((currentConfidenceWord.conf * 100).rounded()))% confidence")
-                    .font(.system(size: 11 * interfaceZoom).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-            }
-        }
-    }
-
-    private var confidenceReviewNavigation: some View {
-        HStack(spacing: 8 * interfaceZoom) {
-            ControlGroup {
-                Button { moveConfidenceReview(.previous) } label: {
-                    Image(systemName: "chevron.left")
-                }
-                .accessibilityLabel("Previous uncertain word")
-                .help("Previous uncertain word")
-
-                Button { moveConfidenceReview(.next) } label: {
-                    Image(systemName: "chevron.right")
-                }
-                .accessibilityLabel("Next uncertain word")
-                .help("Next uncertain word")
-            }
-
-            Button("Done") {
-                showConfidenceReview = false
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .accessibilityLabel("Finish confidence review")
-        }
+        TranscriptConfidenceReviewBar(
+            currentIssueIndex: currentConfidenceIssueIndex,
+            issueCount: lowConfidenceCount,
+            currentWord: currentConfidenceWord,
+            onPrevious: { moveConfidenceReview(.previous) },
+            onNext: { moveConfidenceReview(.next) },
+            onDone: { showConfidenceReview = false }
+        )
     }
 
     @ViewBuilder
@@ -1135,7 +1038,7 @@ struct TranscriptView: View {
     private func resetForFormat(from oldFormat: OutputFormat, to newFormat: OutputFormat) {
         guard oldFormat != newFormat else { return }
         autosaveTask?.cancel()
-        persistEditsIfNeeded()
+        persistEditsIfNeeded(formatOverride: oldFormat)
         if oldFormat == .markdown {
             markdownDraft = editedText
         } else if oldFormat == .rtf {
@@ -1215,9 +1118,15 @@ struct TranscriptView: View {
             richTextDraft = text
         }
         richTextData = nil
-        lastSavedText = text
-        lastSavedRichTextData = nil
-        onPersistSpeakerAssignments(text, words)
+        if let error = onPersistSpeakerAssignments(text, words) {
+            saveError = error
+            speakerSaveNeedsRetry = true
+        } else {
+            lastSavedText = text
+            lastSavedRichTextData = nil
+            saveError = nil
+            speakerSaveNeedsRetry = false
+        }
         refreshHasEdits()
         updateSearchNavigation()
         refreshRenderedTranscript()
@@ -1249,6 +1158,29 @@ struct TranscriptView: View {
         refreshHasEdits()
     }
 
+    private var markdownRepairMessage: String {
+        let plan = markdownRepairPlan
+        var parts: [String] = []
+        if plan.duplicatedMarkerRuns > 0 {
+            let noun = plan.duplicatedMarkerRuns == 1 ? "marker run" : "marker runs"
+            parts.append("\(plan.duplicatedMarkerRuns) duplicated \(noun) can be repaired without changing the words.")
+        }
+        if plan.unmatchedBoldMarkers > 0 {
+            if plan.unmatchedBoldMarkers == 1 {
+                parts.append("An unmatched bold marker is ambiguous and will remain visible for you to edit manually.")
+            } else {
+                parts.append("\(plan.unmatchedBoldMarkers) ambiguous bold-marker runs will remain visible for you to edit manually.")
+            }
+        }
+        return parts.isEmpty ? "No Markdown issues were found." : parts.joined(separator: " ")
+    }
+
+    private func applyMarkdownRepair() {
+        let plan = markdownRepairPlan
+        guard plan.hasAutomaticRepairs else { return }
+        pendingRichTextAction = .replaceAll(plan.repairedText)
+    }
+
     private func copyTranscript() {
         onCopy(displayText)
         didCopy = true
@@ -1267,15 +1199,37 @@ struct TranscriptView: View {
         }
     }
 
-    private func persistEditsIfNeeded() {
+    private func persistEditsIfNeeded(formatOverride: OutputFormat? = nil) {
         guard editedText != lastSavedText || richTextData != lastSavedRichTextData else {
             isSaving = false
             return
         }
-        onPersistEdits(editedText, richTextData)
+        if let error = onPersistEdits(editedText, richTextData, formatOverride ?? outputFormat) {
+            saveError = error
+            isSaving = false
+            return
+        }
         lastSavedText = editedText
         lastSavedRichTextData = richTextData
+        saveError = nil
         isSaving = false
+    }
+
+    private func retrySave() {
+        isSaving = true
+        if speakerSaveNeedsRetry {
+            if let error = onPersistSpeakerAssignments(editedText, activeSpeakerWords) {
+                saveError = error
+            } else {
+                lastSavedText = editedText
+                lastSavedRichTextData = richTextData
+                saveError = nil
+                speakerSaveNeedsRetry = false
+            }
+            isSaving = false
+            return
+        }
+        persistEditsIfNeeded()
     }
 
     private func refreshHasEdits() {
@@ -1325,7 +1279,7 @@ enum TranscriptDraftPreservation {
     }
 }
 
-private struct AdaptiveGlassButtonStyle: ViewModifier {
+struct AdaptiveGlassButtonStyle: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {

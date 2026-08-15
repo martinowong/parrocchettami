@@ -2,6 +2,53 @@
 
 All notable changes to Parrocchettami are documented here.
 
+## Unreleased
+
+### Reliability and data safety
+
+- Fixed app-owned microphone recording cleanup, including conversion retry and explicit abandon paths.
+- Made cancellation sticky across conversion, Metal inference, and CPU retry, including cancellation before a subprocess launches.
+- Separated subprocess stdout and stderr so transcript JSON is decoded only from stdout.
+- Made autosave report success only after an atomic write and added retry feedback for failed saves.
+- Preserved Markdown and Rich Text as independent drafts so switching formats cannot overwrite Markdown corrections.
+- Replaced the monolithic history archive with a small versioned index and one atomic file per transcript, with backups, quarantine, legacy migration, and recovery controls.
+- Wait for duration metadata before creating a history entry so fast transcriptions do not permanently lose duration.
+- Persist model verification metadata so an unchanged 707 MB model is not rehashed at every launch.
+
+### Long audio, subtitles, and review
+
+- Reused the long-audio analysis buffer and added overlap plus word deduplication at forced chunk boundaries.
+- Improved SRT segmentation with punctuation, cue duration, reading-speed, character, and two-line wrapping limits.
+- Removed corrected words from the remaining low-confidence issue count.
+
+### Engineering
+
+- Added macOS CI for tests, release builds, strict concurrency, shell syntax, bundle validation, and diarization regression coverage.
+- Added deterministic cancellation, temporary-file, persistence-failure, corruption-recovery, format-switch, output-stream, chunk-overlap, subtitle, and confidence-review regression tests.
+- Pinned the downloadable GGUF model to an immutable Hugging Face revision.
+
+## 1.1.3 — 2026-08-09
+
+### Interaction hierarchy and engine
+
+- Refined the primary file and microphone actions, toolbar hierarchy, and settings access.
+- Upgraded the bundled `parakeet.cpp` command-line engine to v0.5.0.
+- Preserved Finder presentation preferences while packaging the DMG.
+
+## 1.1.2 — 2026-07-27
+
+### Reliability and release delivery
+
+- Reduced long-transcription memory pressure and improved transcript rendering behavior.
+- Polished recording, transcription, and editor workflows.
+- Added the stable `Parrocchettami-latest-Apple-Silicon.dmg` release asset used by the website.
+
+## 1.1.1.1 — 2026-07-20
+
+### Bug fixes
+
+- Shipped follow-up fixes for the 1.1.1 transcript and release workflows.
+
 ## 1.1.1 — 2026-07-19
 
 ### Guided onboarding

@@ -8,28 +8,29 @@ A native macOS app for local, offline audio transcription using NVIDIA Parakeet 
 - **WhatsApp voice notes** — built-in OPUS decoding via bundled `opusdec`
 - **Live microphone recording** — real-time waveform, mic selector, pause/resume, timer
 - **Multilingual transcription** — 25 European languages via Parakeet TDT 0.6B v3 auto-detection
-- **Three output formats**
-  - **Plain Text** — clean transcription, optionally editable with undo/save
+- **Four output formats**
+  - **Markdown** — rendered Markdown with source-aware editing and formatting controls
+  - **Rich Text** — native attributed text with bold, italic, and underline
   - **Timestamped** — word-level timestamps with adjustable phrase grouping
-  - **SRT** — subtitle export with sentence grouping
+  - **SRT** — punctuation-aware, wrapped subtitle cues
 - **Cancel transcription** — abort long-running transcriptions
 - **Edit & search** — edit plain text results, undo edits (up to 50 steps), find text
-- **Persistent history** — recent transcriptions saved locally, reopen/export/delete
+- **Recoverable history** — a small versioned index plus one file per transcript, per-entry salvage, backup recovery, reopen/export/delete
 - **Autosaved corrections** — edited text, rich text, format, and phrase grouping persist with each transcript
 - **Confidence review** — highlight words below 72% model confidence for quick correction
 - **Correctable speaker labels** — identify who spoke when on-device by choosing 2–4 speakers, then select transcript words to reassign or create a speaker
 - **Recoverable archive** — archive and restore transcripts without counting them against the configurable recent-history limit
 - **In-app updates** — Sparkle-powered update checks for new releases
 - **Fast & local** — Metal-accelerated on Apple Silicon, everything stays on your Mac
-- **Copy & export** — copy to clipboard or save as `.txt` / `.srt`
+- **Copy & export** — copy to clipboard or save as `.md`, `.rtf`, `.txt`, or `.srt`
 
 ## Requirements
 
 - macOS 14 (Sonoma) or later for the bundled Metal CLI
-- Apple Silicon or Intel Mac
+- Apple Silicon for the published DMG; Intel remains supported for source builds with the CPU CLI
 - ~707 MB disk space for the speech model
 - ~3 MB for the parakeet-cli binary
-- `opusdec` for OPUS/WhatsApp audio files, either bundled at `bin/opusdec` or installed from `opus-tools`
+- `opusdec` is bundled in release builds for OPUS/WhatsApp audio files; source packaging uses `opus-tools`
 - Microphone permission (for recording mode only)
 
 ## Resource Usage
@@ -62,7 +63,7 @@ The app appears in your Dock with a custom icon. The status pill shows green "Re
 ### Transcribe a file
 1. Drag an audio file onto the **Open File** card, or click it to browse (⌘O)
 2. Wait for transcription — language is detected automatically and audio duration is shown during progress
-3. Switch between **Plain Text** / **Timestamped** / **SRT** using the segmented control
+3. Switch between **Markdown** / **Rich Text** / **Timestamped** / **SRT** using the format control
 4. Adjust phrase grouping with the **Short ↔ Long** slider
 5. Click **Copy** or **Export** to save
 
@@ -103,8 +104,9 @@ Parrocchettami wraps [parakeet.cpp](https://github.com/mudler/parakeet.cpp) — 
 
 1. Audio is converted to 16kHz mono WAV (`afconvert` with a streaming AVFoundation fallback, or bundled `opusdec` for OGG Opus/OPUS)
 2. `parakeet-cli` is called as a subprocess with the GGUF model in multilingual auto-detect mode
-3. JSON output (text + per-word timestamps) is parsed
-4. Results are formatted according to the selected output mode and grouping setting
+3. JSON is parsed strictly from stdout while stderr remains available for diagnostics
+4. Long forced-boundary chunks overlap and duplicate boundary words are removed
+5. Results are formatted according to the selected output mode and grouping setting
 
 The model loads into RAM for each transcription (Metal GPU-accelerated on Apple Silicon), and is freed after completion. Everything runs locally.
 
@@ -125,9 +127,10 @@ The model loads into RAM for each transcription (Metal GPU-accelerated on Apple 
 │   │   ├── Transcriber.swift    # CLI orchestration, JSON parsing, cancel
 │   │   ├── SpeakerDiarization.swift # Local speaker-segment processing and word attribution
 │   │   ├── ProcessRunner.swift  # Subprocess runner with cancellation
+│   │   ├── TemporaryRecordingStore.swift # Recording ownership and cleanup
 │   │   ├── AppUpdater.swift     # Sparkle in-app update integration
 │   │   ├── ModelInstaller.swift # Model download & checksum verification
-│   │   └── HistoryManager.swift # Persistent transcription history
+│   │   └── HistoryManager.swift # Indexed per-transcript history and recovery
 │   └── Tests/
 ├── bin/                         # (downloaded) parakeet-cli binary
 ├── models/                      # (downloaded) GGUF speech model
@@ -168,7 +171,7 @@ make benchmark-diarization  # Sweep thresholds and report DER components
 
 **Microphone access denied** — System Settings → Privacy & Security → Microphone → enable Terminal (or Parrocchettami if running as .app).
 
-**App won't open (Gatekeeper)** — Right-click the app → **Open** on first launch. The app is unsigned.
+**App won't open (Gatekeeper)** — Right-click the app → **Open** on first launch. Current releases are ad-hoc signed and are not notarized.
 
 **OPUS/WhatsApp audio not converting** — Ensure `opusdec` is bundled in `bin/opusdec` or installed via `brew install opus-tools`.
 

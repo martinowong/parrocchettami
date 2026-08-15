@@ -72,6 +72,29 @@ final class AudioChunkerTests: XCTestCase {
         XCTAssertEqual(chunks[0].duration, 1.6, accuracy: 0.02)
     }
 
+    func testForcedBoundariesOverlapForWordRecovery() throws {
+        let fixture = try makeWAV(duration: 3.4, amplitude: 0.1)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+
+        let chunks = try splitAudioForTranscription(
+            sourceURL: fixture.audioURL,
+            outputDirectory: fixture.directory,
+            configuration: AudioChunkingConfiguration(
+                targetDuration: 1,
+                maximumDuration: 1.5,
+                minimumFinalDuration: 0.2,
+                analysisWindowDuration: 0.1,
+                forcedBoundaryOverlapDuration: 0.2
+            )
+        )
+
+        XCTAssertEqual(chunks.count, 3)
+        XCTAssertEqual(chunks[0].startTime, 0, accuracy: 0.02)
+        XCTAssertEqual(chunks[1].startTime, 1.3, accuracy: 0.02)
+        XCTAssertEqual(chunks[2].startTime, 2.8, accuracy: 0.02)
+        XCTAssertGreaterThan(chunks.map(\.duration).reduce(0, +), 3.4)
+    }
+
     func testDefaultConfigurationSplitsProductionSizedAudio() throws {
         let fixture = try makeSilentWAV(duration: 301)
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

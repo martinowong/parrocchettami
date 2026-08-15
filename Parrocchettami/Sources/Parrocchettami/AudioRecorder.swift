@@ -24,6 +24,7 @@ class AudioRecorder: NSObject, ObservableObject {
     @Published var isRecording = false
     @Published var isPaused = false
     @Published private(set) var isFinishingRecording = false
+    @Published private(set) var canRetryFailedConversion = false
     @Published var selectedMic: MicDevice?
     @Published var availableMics: [MicDevice] = []
     @Published private(set) var lastError: String?
@@ -32,16 +33,29 @@ class AudioRecorder: NSObject, ObservableObject {
     private var engine: AVAudioEngine?
     private var outputFile: AVAudioFile?
     private var rawRecordingURL: URL?
+    private var failedConversionRawURL: URL?
+    private let recordingStore: TemporaryRecordingStore
     private let recordingErrorLock = NSLock()
     private var didReportRecordingError = false
     private var meteringFrame = 0
 
-    override init() {
+    private init(
+        scansMicrophones: Bool,
+        recordingStore: TemporaryRecordingStore = .shared
+    ) {
+        self.recordingStore = recordingStore
         super.init()
-        scanMics()
+        recordingStore.removeStaleRecordings()
+        if scansMicrophones {
+            scanMics()
+        }
     }
 
-    func requestPermission() async -> Bool {
+    override convenience init() {
+        self.init(scansMicrophones: true)
+    }
+
+    static func requestPermission() async -> Bool {
         await withCheckedContinuation { c in
             AVCaptureDevice.requestAccess(for: .audio) { c.resume(returning: $0) }
         }
@@ -66,15 +80,13 @@ class AudioRecorder: NSObject, ObservableObject {
         lastError = nil
         didReportRecordingError = false
 
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("parrocchettami")
+        let rawURL: URL
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            rawURL = try recordingStore.makeRawRecordingURL()
         } catch {
             return "Cannot prepare recording folder: \(error.localizedDescription)"
         }
-
-        let rawURL = dir.appendingPathComponent("recording-\(UUID().uuidString).caf")
+        abandonFailedConversion()
 
         let engine = AVAudioEngine()
         let input = engine.inputNode
@@ -159,7 +171,31 @@ class AudioRecorder: NSObject, ObservableObject {
         }
 
         rawRecordingURL = nil
-        let wavURL = rawURL.deletingPathExtension().appendingPathExtension("wav")
+        failedConversionRawURL = rawURL
+        convertRecording(rawURL, completion: completion)
+    }
+
+    func retryFailedConversion(completion: @escaping (URL?, String?) -> Void) {
+        guard !isFinishingRecording, let rawURL = failedConversionRawURL else { return }
+        isFinishingRecording = true
+        convertRecording(rawURL, completion: completion)
+    }
+
+    func abandonFailedConversion() {
+        guard !isFinishingRecording else { return }
+        if let failedConversionRawURL {
+            _ = recordingStore.removeIfOwned(failedConversionRawURL)
+            _ = recordingStore.removeIfOwned(recordingStore.convertedURL(for: failedConversionRawURL))
+        }
+        failedConversionRawURL = nil
+        canRetryFailedConversion = false
+    }
+
+    private func convertRecording(
+        _ rawURL: URL,
+        completion: @escaping (URL?, String?) -> Void
+    ) {
+        let wavURL = recordingStore.convertedURL(for: rawURL)
 
         Task(priority: .userInitiated) {
             do {
@@ -168,14 +204,17 @@ class AudioRecorder: NSObject, ObservableObject {
                     destinationURL: wavURL,
                     allowSystemOpusDecoderFallback: false
                 )
-                try? FileManager.default.removeItem(at: rawURL)
+                _ = recordingStore.removeIfOwned(rawURL)
                 await MainActor.run {
+                    self.failedConversionRawURL = nil
+                    self.canRetryFailedConversion = false
                     completion(wavURL, nil)
                     self.isFinishingRecording = false
                 }
             } catch {
                 let message = "Recording conversion failed: \(error.localizedDescription)"
                 await MainActor.run {
+                    self.canRetryFailedConversion = true
                     completion(nil, message)
                     self.isFinishingRecording = false
                 }
@@ -194,9 +233,10 @@ class AudioRecorder: NSObject, ObservableObject {
         levelMeter.reset()
 
         if let rawRecordingURL {
-            try? FileManager.default.removeItem(at: rawRecordingURL)
+            _ = recordingStore.removeIfOwned(rawRecordingURL)
         }
         rawRecordingURL = nil
+        abandonFailedConversion()
     }
 
     func pauseRecording() {
@@ -218,6 +258,40 @@ class AudioRecorder: NSObject, ObservableObject {
     func refreshMics() {
         scanMics()
     }
+
+#if DEBUG
+    enum DesignGraphState {
+        case idle
+        case recording
+        case paused
+        case finishing
+    }
+
+    @MainActor
+    static func designGraphFixture(
+        _ state: DesignGraphState,
+        hasMicrophones: Bool = true
+    ) -> AudioRecorder {
+        let recorder = AudioRecorder(scansMicrophones: false)
+        let microphone = MicDevice(id: 1, name: "Studio Microphone")
+        if hasMicrophones {
+            recorder.availableMics = [
+                microphone,
+                MicDevice(id: 2, name: "MacBook Pro Microphone")
+            ]
+            recorder.selectedMic = microphone
+        }
+        recorder.isRecording = state == .recording || state == .paused
+        recorder.isPaused = state == .paused
+        recorder.isFinishingRecording = state == .finishing
+        recorder.levelMeter.levels = [
+            0.08, 0.12, 0.18, 0.32, 0.24, 0.48, 0.61, 0.42, 0.27, 0.72,
+            0.58, 0.36, 0.22, 0.45, 0.82, 0.66, 0.31, 0.18, 0.39, 0.56,
+            0.73, 0.44, 0.29, 0.51, 0.63, 0.35, 0.21, 0.47, 0.69, 0.40
+        ]
+        return recorder
+    }
+#endif
 
     private func reportRecordingErrorOnce(_ message: String) {
         recordingErrorLock.lock()

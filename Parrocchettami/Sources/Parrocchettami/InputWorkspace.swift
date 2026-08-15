@@ -26,27 +26,30 @@ struct InputWorkspace: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @ViewBuilder
     private var sourceActions: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 8 * interfaceZoom) {
+                sourceActionLayout
+            }
+        } else {
+            sourceActionLayout
+        }
+    }
+
+    private var sourceActionLayout: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
+            HStack(spacing: 16 * interfaceZoom) {
                 fileDropTarget
-                Divider()
                 recordingAction
             }
 
-            VStack(spacing: 0) {
+            VStack(spacing: 16 * interfaceZoom) {
                 fileDropTarget
-                Divider()
                 recordingAction
             }
         }
-        .frame(minHeight: 250 * interfaceZoom)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .frame(minHeight: 226 * interfaceZoom)
     }
 
     private var fileDropTarget: some View {
@@ -63,7 +66,7 @@ struct InputWorkspace: View {
             }
         }
         .buttonStyle(SourceActionButtonStyle(tint: .blue, isEmphasized: isDropTargeted))
-        .frame(maxWidth: .infinity, minHeight: 250 * interfaceZoom)
+        .frame(maxWidth: .infinity, minHeight: 226 * interfaceZoom)
         .keyboardShortcut("o", modifiers: .command)
         .disabled(recorder.isRecording || recorder.isFinishingRecording || !isReady || isTranscribing)
         .help("Choose audio to transcribe (⌘O)")
@@ -86,7 +89,7 @@ struct InputWorkspace: View {
                 idleRecordingAction
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 250 * interfaceZoom)
+        .frame(maxWidth: .infinity, minHeight: 226 * interfaceZoom)
     }
 
     private var idleRecordingAction: some View {
@@ -98,7 +101,7 @@ struct InputWorkspace: View {
         ) {
             HStack(spacing: 12) {
                 microphonePicker
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(width: 170 * interfaceZoom, alignment: .leading)
 
                 Button(action: onToggleRecording) {
                     Label("Record", systemImage: "record.circle")
@@ -107,6 +110,8 @@ struct InputWorkspace: View {
                 .tint(.red)
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!isReady || isTranscribing || recorder.isFinishingRecording)
+                .fixedSize()
+                .layoutPriority(1)
                 .help("Start recording (⌘R)")
                 .accessibilityHint("Starts recording from the selected microphone.")
             }
@@ -127,7 +132,7 @@ struct InputWorkspace: View {
 
             VStack(spacing: 8) {
                 Image(systemName: "mic.fill")
-                    .font(.system(size: 28 * interfaceZoom, weight: .medium))
+                    .appIcon(.feature, weight: .semibold)
                     .foregroundStyle(.red)
                     .symbolEffect(.pulse, isActive: !recorder.isPaused && !reduceMotion)
 
@@ -254,12 +259,34 @@ private struct SourceIcon: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: 24 * interfaceZoom, weight: .semibold))
+            .appIcon(.feature, weight: .semibold)
             .foregroundStyle(color)
             .frame(width: 58 * interfaceZoom, height: 58 * interfaceZoom)
             .background(.regularMaterial, in: Circle())
-            .background(color.opacity(0.10), in: Circle())
-            .overlay(Circle().stroke(color.opacity(0.16), lineWidth: 1))
+            .background {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [color.opacity(0.18), color.opacity(0.04)],
+                            center: .topLeading,
+                            startRadius: 2,
+                            endRadius: 42 * interfaceZoom
+                        )
+                    )
+            }
+            .overlay {
+                Circle()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.72), color.opacity(0.24)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+            }
+            .shadow(color: color.opacity(0.10), radius: 8, y: 3)
+            .shadow(color: Color.black.opacity(0.04), radius: 3, y: 2)
     }
 }
 
@@ -288,10 +315,8 @@ private struct SourceActionTile<Footer: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 11) {
-                Spacer(minLength: 20)
-
+        VStack(spacing: 18 * interfaceZoom) {
+            VStack(spacing: 9 * interfaceZoom) {
                 SourceIcon(symbol: symbol, color: tint)
 
                 Text(title)
@@ -301,28 +326,93 @@ private struct SourceActionTile<Footer: View>: View {
                     .font(.system(size: 13 * interfaceZoom))
                     .foregroundStyle(.secondary)
 
-                if let detail {
-                    Text(detail)
-                        .font(.system(size: 11 * interfaceZoom))
-                        .foregroundStyle(.tertiary)
-                }
-
-                Spacer(minLength: 22)
+                Text(detail ?? " ")
+                    .font(.system(size: 11 * interfaceZoom))
+                    .foregroundStyle(.tertiary)
+                    .opacity(detail == nil ? 0 : 1)
+                    .accessibilityHidden(detail == nil)
             }
-            .padding(.horizontal, 24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Divider()
-                .overlay(Color.primary.opacity(0.06))
+            .frame(maxWidth: .infinity)
 
             HStack(spacing: 10, content: footer)
                 .font(.callout)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 22)
-                .padding(.vertical, 17)
-                .background(tint.opacity(0.025))
         }
+        .padding(20 * interfaceZoom)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(SourceCardSurface(tint: tint, cornerRadius: 16 * interfaceZoom))
+    }
+}
+
+private struct SourceCardSurface: ViewModifier {
+    let tint: Color
+    let cornerRadius: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        if #available(macOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: shape)
+                .overlay {
+                    shape
+                        .fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: tint.opacity(0.105), location: 0),
+                                    .init(color: tint.opacity(0.025), location: 0.42),
+                                    .init(color: Color.clear, location: 0.78)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .allowsHitTesting(false)
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.74),
+                                Color.white.opacity(0.22),
+                                tint.opacity(0.22)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+                }
+                .shadow(color: tint.opacity(0.05), radius: 14, y: 7)
+                .shadow(color: Color.black.opacity(0.055), radius: 7, y: 4)
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay {
+                    shape
+                        .fill(
+                            LinearGradient(
+                                colors: [tint.opacity(0.09), tint.opacity(0.015), .clear],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .allowsHitTesting(false)
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.65), tint.opacity(0.18)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+                }
+                .shadow(color: tint.opacity(0.045), radius: 13, y: 6)
+                .shadow(color: Color.black.opacity(0.055), radius: 7, y: 4)
+        }
     }
 }
 
@@ -350,13 +440,17 @@ private struct SourceActionButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(tint.opacity(isEmphasized ? 0.10 : (configuration.isPressed ? 0.055 : 0.025)))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(tint.opacity(isEmphasized ? 0.10 : (configuration.isPressed ? 0.055 : 0)))
+
                 if isEmphasized {
-                    Rectangle()
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .stroke(tint.opacity(0.65), lineWidth: 2)
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .brightness(configuration.isPressed ? -0.012 : 0)
             .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
     }

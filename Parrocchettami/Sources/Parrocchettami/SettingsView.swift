@@ -6,6 +6,8 @@ struct SettingsView: View {
     @AppStorage("speakerDiarizationExpectedCount") private var speakerDiarizationExpectedCount =
         SpeakerCountPreference.defaultCount
     @EnvironmentObject private var appUpdater: AppUpdater
+    @EnvironmentObject private var history: HistoryManager
+    @State private var showStartFreshConfirmation = false
 
     var body: some View {
         TabView {
@@ -25,6 +27,32 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if let error = history.lastError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(history.unreadableArchiveIsProtected ? .red : .orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if history.unreadableArchiveIsProtected {
+                    Section("History Recovery") {
+                        if history.recoveryAvailable {
+                            Button("Recover Last Backup") {
+                                _ = history.recoverFromBackup()
+                            }
+                        }
+
+                        Button("Preserve Damaged Archive and Start Fresh…", role: .destructive) {
+                            showStartFreshConfirmation = true
+                        }
+
+                        Text("Parrocchettami will not overwrite an unreadable archive. Recovery keeps a copy of the damaged data before making any change.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 Section("Experimental") {
@@ -69,6 +97,18 @@ struct SettingsView: View {
             minHeight: 520,
             idealHeight: 620
         )
+        .confirmationDialog(
+            "Start with an empty history?",
+            isPresented: $showStartFreshConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Preserve Archive and Start Fresh", role: .destructive) {
+                _ = history.startFreshHistoryPreservingUnreadableArchive()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The unreadable archive will be copied to a recovery file before a new history is created.")
+        }
     }
 
     private var appVersion: String {
