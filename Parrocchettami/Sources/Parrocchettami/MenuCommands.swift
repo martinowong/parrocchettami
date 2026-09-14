@@ -53,6 +53,7 @@ struct ShowTutorialActionKey: FocusedValueKey { typealias Value = () -> Void }
 struct IsRecordingKey: FocusedValueKey { typealias Value = Bool }
 struct IsPausedKey: FocusedValueKey { typealias Value = Bool }
 struct IsTranscribingKey: FocusedValueKey { typealias Value = Bool }
+struct IsInputNavigationLockedKey: FocusedValueKey { typealias Value = Bool }
 struct IsReadyKey: FocusedValueKey { typealias Value = Bool }
 struct HasResultKey: FocusedValueKey { typealias Value = Bool }
 struct HasFileKey: FocusedValueKey { typealias Value = Bool }
@@ -99,6 +100,10 @@ extension FocusedValues {
         get { self[IsTranscribingKey.self] }
         set { self[IsTranscribingKey.self] = newValue }
     }
+    var isInputNavigationLocked: Bool? {
+        get { self[IsInputNavigationLockedKey.self] }
+        set { self[IsInputNavigationLockedKey.self] = newValue }
+    }
     var isReady: Bool? {
         get { self[IsReadyKey.self] }
         set { self[IsReadyKey.self] = newValue }
@@ -129,6 +134,7 @@ struct ParrocchettamiCommands: Commands {
     @FocusedValue(\.isRecording) var isRecording
     @FocusedValue(\.isPaused) var isPaused
     @FocusedValue(\.isTranscribing) var isTranscribing
+    @FocusedValue(\.isInputNavigationLocked) var isInputNavigationLocked
     @FocusedValue(\.isReady) var isReady
     @FocusedValue(\.hasResult) var hasResult
     @FocusedValue(\.hasFile) var hasFile
@@ -146,13 +152,13 @@ struct ParrocchettamiCommands: Commands {
                 closeFile?()
             }
             .keyboardShortcut("n", modifiers: .command)
-            .disabled(isTranscribing ?? false || isRecording ?? false)
+            .disabled(isInputNavigationLocked ?? false)
 
             Button("Open Audio…") {
                 openFile?()
             }
             .keyboardShortcut("o", modifiers: .command)
-            .disabled(isTranscribing ?? false || isRecording ?? false || !(isReady ?? false))
+            .disabled(isInputNavigationLocked ?? false || !(isReady ?? false))
 
             Button(recordLabel) {
                 toggleRecording?()
@@ -223,6 +229,7 @@ struct FocusedSceneValuesModifier: ViewModifier {
     let isRecording: Bool
     let isPaused: Bool
     let isTranscribing: Bool
+    let isInputNavigationLocked: Bool
     let isReady: Bool
     let hasResult: Bool
     let hasFile: Bool
@@ -238,6 +245,7 @@ struct FocusedSceneValuesModifier: ViewModifier {
             .focusedSceneValue(\.isRecording, isRecording)
             .focusedSceneValue(\.isPaused, isPaused)
             .focusedSceneValue(\.isTranscribing, isTranscribing)
+            .focusedSceneValue(\.isInputNavigationLocked, isInputNavigationLocked)
             .focusedSceneValue(\.isReady, isReady)
             .focusedSceneValue(\.hasResult, hasResult)
             .focusedSceneValue(\.hasFile, hasFile)

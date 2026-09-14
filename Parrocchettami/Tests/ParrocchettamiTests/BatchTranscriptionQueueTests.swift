@@ -58,6 +58,34 @@ final class BatchTranscriptionQueueTests: XCTestCase {
         XCTAssertEqual(restored.jobs.first?.status, .waiting)
     }
 
+    func testStartProcessesEveryWaitingJobInOrder() async throws {
+        let first = try temporaryAudio(named: "one.wav")
+        let second = try temporaryAudio(named: "two.wav")
+        let queue = BatchTranscriptionQueue(defaults: defaults, persistenceKey: "queue")
+        queue.enqueue([first, second], languageCode: "", languageName: "Auto-detect")
+        var processedNames: [String] = []
+        let completed = expectation(description: "Both queued files complete")
+        completed.expectedFulfillmentCount = 2
+
+        queue.start(
+            transcribe: { url, _ in
+                processedNames.append(url.lastPathComponent)
+                return TranscriptionResult(text: url.lastPathComponent, words: [], frameSec: 0.08)
+            },
+            onComplete: { _, _ in
+                completed.fulfill()
+                return UUID()
+            }
+        )
+
+        await fulfillment(of: [completed], timeout: 1)
+        await Task.yield()
+
+        XCTAssertEqual(processedNames, ["one.wav", "two.wav"])
+        XCTAssertEqual(queue.completedCount, 2)
+        XCTAssertEqual(queue.pendingCount, 0)
+    }
+
     private func temporaryAudio(named name: String) throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ParrocchettamiQueueTests", isDirectory: true)

@@ -123,11 +123,23 @@ final class BatchTranscriptionQueue: ObservableObject {
         transcriber: Transcriber,
         onComplete: @escaping @MainActor (BatchTranscriptionJob, TranscriptionResult) -> UUID
     ) {
+        start(
+            transcribe: { url, language in
+                try await transcriber.transcribe(fileURL: url, language: language)
+            },
+            onComplete: onComplete
+        )
+    }
+
+    func start(
+        transcribe: @escaping @MainActor (URL, String) async throws -> TranscriptionResult,
+        onComplete: @escaping @MainActor (BatchTranscriptionJob, TranscriptionResult) -> UUID
+    ) {
         guard runnerTask == nil, jobs.contains(where: { $0.status == .waiting }) else { return }
         isPaused = false
         isRunning = true
         runnerTask = Task { [weak self] in
-            await self?.run(transcriber: transcriber, onComplete: onComplete)
+            await self?.run(transcribe: transcribe, onComplete: onComplete)
         }
     }
 
@@ -212,7 +224,7 @@ final class BatchTranscriptionQueue: ObservableObject {
     }
 
     private func run(
-        transcriber: Transcriber,
+        transcribe: @escaping @MainActor (URL, String) async throws -> TranscriptionResult,
         onComplete: @escaping @MainActor (BatchTranscriptionJob, TranscriptionResult) -> UUID
     ) async {
         defer {
@@ -230,10 +242,7 @@ final class BatchTranscriptionQueue: ObservableObject {
             persist()
 
             do {
-                let result = try await transcriber.transcribe(
-                    fileURL: job.sourceURL,
-                    language: job.languageCode
-                )
+                let result = try await transcribe(job.sourceURL, job.languageCode)
                 guard let currentIndex = jobs.firstIndex(where: { $0.id == job.id }) else { continue }
                 if jobs[currentIndex].status == .cancelled { continue }
                 completedResults[job.id] = result

@@ -9,6 +9,7 @@ struct InputWorkspace: View {
 
     let isReady: Bool
     let isTranscribing: Bool
+    let isBatchRunning: Bool
     let elapsedTime: TimeInterval
     let onChooseFile: () -> Void
     let onToggleRecording: () -> Void
@@ -71,7 +72,10 @@ struct InputWorkspace: View {
         .buttonStyle(SourceActionButtonStyle(tint: .blue, isEmphasized: isDropTargeted))
         .frame(maxWidth: .infinity, minHeight: 250 * interfaceZoom)
         .keyboardShortcut("o", modifiers: .command)
-        .disabled(recorder.isRecording || recorder.isFinishingRecording || !isReady || isTranscribing)
+        .disabled(
+            recorder.isRecording || recorder.isFinishingRecording || !isReady
+                || (isTranscribing && !isBatchRunning)
+        )
         .help("Choose audio to transcribe (⌘O)")
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers)
@@ -211,7 +215,8 @@ struct InputWorkspace: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard isReady, !isTranscribing, !recorder.isRecording, !recorder.isFinishingRecording,
+        guard isReady, (!isTranscribing || isBatchRunning),
+              !recorder.isRecording, !recorder.isFinishingRecording,
               !providers.isEmpty else { return false }
 
         let accumulator = DropAccumulator(expectedCount: providers.count)

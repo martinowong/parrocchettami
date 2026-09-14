@@ -98,6 +98,12 @@ struct ContentView: View {
             || isStartingTranscription || transcriber.isTranscribing || batchQueue.isRunning
     }
 
+    private var isNewTranscriptionLocked: Bool {
+        recorder.isRecording || recorder.isFinishingRecording
+            || isStartingTranscription
+            || (transcriber.isTranscribing && !batchQueue.isRunning)
+    }
+
     private var recordingStatus: StatusBadge.RecordingStatus {
         if recorder.isFinishingRecording { return .finishing }
         if recorder.isPaused { return .paused }
@@ -114,7 +120,9 @@ struct ContentView: View {
             get: { showTutorial ? .newTranscription : sidebarSelection },
             set: { selection in
                 guard !showTutorial else { return }
-                if isBusy, selection == .newTranscription, selection != sidebarSelection { return }
+                if isNewTranscriptionLocked,
+                   selection == .newTranscription,
+                   selection != sidebarSelection { return }
                 sidebarSelection = selection
             }
         )
@@ -182,6 +190,7 @@ struct ContentView: View {
             isRecording: recorder.isRecording,
             isPaused: recorder.isPaused,
             isTranscribing: isStartingTranscription || transcriber.isTranscribing || recorder.isFinishingRecording,
+            isInputNavigationLocked: isNewTranscriptionLocked,
             isReady: transcriber.cliReady,
             hasResult: transcriber.transcriptionResult != nil,
             hasFile: selectedFile != nil
@@ -256,7 +265,7 @@ struct ContentView: View {
                 break
             case .newTranscription, .none:
                 if transcriber.transcriptionResult != nil || selectedFile != nil {
-                    clearFile()
+                    clearFile(cancelActiveTranscription: !batchQueue.isRunning)
                 }
             }
         }
@@ -327,12 +336,15 @@ struct ContentView: View {
     }
 
     private var newTranscriptionRow: some View {
-        Label("New Transcription", systemImage: "plus")
-            .font(.system(size: 13 * interfaceZoom.scale, weight: .medium))
-            .frame(maxWidth: .infinity, minHeight: 24 * interfaceZoom.scale, alignment: .leading)
-            .contentShape(Rectangle())
-        .disabled(isBusy)
-        .help(isBusy ? "Finish the current transcription first" : "Start a new transcription")
+        Button(action: startNewTranscription) {
+            Label("New Transcription", systemImage: "plus")
+                .font(.system(size: 13 * interfaceZoom.scale, weight: .medium))
+                .frame(maxWidth: .infinity, minHeight: 24 * interfaceZoom.scale, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isNewTranscriptionLocked)
+        .help(isNewTranscriptionLocked ? "Finish the current transcription first" : "Start a new transcription")
         .accessibilityHint("Clears the current result and opens a fresh transcription.")
     }
 
@@ -553,9 +565,9 @@ struct ContentView: View {
         case .queue:
             batchQueueDetail
         case .newTranscription, .none:
-            if transcriber.isTranscribing {
+            if transcriber.isTranscribing, !batchQueue.isRunning {
                 progressDetail
-            } else if let result = transcriber.transcriptionResult {
+            } else if !batchQueue.isRunning, let result = transcriber.transcriptionResult {
                 transcriptDetail(result)
             } else {
                 newTranscriptionDetail
@@ -806,6 +818,7 @@ struct ContentView: View {
                 recorder: recorder,
                 isReady: transcriber.cliReady,
                 isTranscribing: isStartingTranscription || transcriber.isTranscribing,
+                isBatchRunning: batchQueue.isRunning,
                 elapsedTime: elapsedTime,
                 onChooseFile: openFilePicker,
                 onToggleRecording: toggleRecording,
@@ -1016,7 +1029,7 @@ struct ContentView: View {
 
     private func startBatchQueue() {
         batchQueue.start(transcriber: transcriber) { job, result in
-            history.add(
+            let entry = history.add(
                 from: result,
                 fileName: job.displayName,
                 audioDuration: job.audioDuration,
@@ -1025,7 +1038,9 @@ struct ContentView: View {
                 outputFormat: .markdown,
                 grouping: 0.5,
                 sourceFileName: job.sourceURL.lastPathComponent
-            ).id
+            )
+            transcriber.transcriptionResult = nil
+            return entry.id
         }
     }
 
@@ -1149,7 +1164,7 @@ struct ContentView: View {
         return seconds.isFinite && seconds > 0 ? seconds : nil
     }
 
-    private func clearFile() {
+    private func clearFile(cancelActiveTranscription: Bool = true) {
         selectedFile = nil
         fileName = ""
         audioDuration = nil
@@ -1158,7 +1173,7 @@ struct ContentView: View {
         lastRecordingConversionError = nil
         transcriber.transcriptionResult = nil
         currentHistoryEntryID = nil
-        if transcriber.isTranscribing {
+        if cancelActiveTranscription, transcriber.isTranscribing {
             transcriber.cancel()
         }
         outputFormat = .markdown
@@ -1166,8 +1181,8 @@ struct ContentView: View {
     }
 
     private func startNewTranscription() {
-        guard !isBusy else { return }
-        clearFile()
+        guard !isNewTranscriptionLocked else { return }
+        clearFile(cancelActiveTranscription: !batchQueue.isRunning)
         selectedLanguage = defaultTranscriptionLanguage
         currentTranscriptLanguageName = selectedLanguageName
         sidebarSelection = .newTranscription
