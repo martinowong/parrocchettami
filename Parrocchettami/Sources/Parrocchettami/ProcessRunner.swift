@@ -35,10 +35,32 @@ func minimalSubprocessEnvironment() -> [String: String] {
 
 struct ProcessOutput {
     let terminationStatus: Int32
-    let data: Data
+    let stdoutData: Data
+    let stderrData: Data
+
+    init(terminationStatus: Int32, stdoutData: Data, stderrData: Data = Data()) {
+        self.terminationStatus = terminationStatus
+        self.stdoutData = stdoutData
+        self.stderrData = stderrData
+    }
+
+    /// Compatibility initializer for tests and callers that only produce stdout.
+    init(terminationStatus: Int32, data: Data) {
+        self.init(terminationStatus: terminationStatus, stdoutData: data)
+    }
+
+    var stdoutText: String {
+        String(data: stdoutData, encoding: .utf8) ?? "(binary stdout)"
+    }
+
+    var stderrText: String {
+        String(data: stderrData, encoding: .utf8) ?? "(binary stderr)"
+    }
 
     var text: String {
-        String(data: data, encoding: .utf8) ?? "(binary output)"
+        [stdoutText, stderrText]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
     }
 }
 
@@ -58,8 +80,31 @@ enum ProcessRunnerError: LocalizedError {
 
 final class ProcessRunner: ProcessRunning {
     private let lock = NSLock()
+    private let beforeLaunch: (() -> Void)?
     private var currentProcess: Process?
     private var cancellationRequested = false
+
+    init(beforeLaunch: (() -> Void)? = nil) {
+        self.beforeLaunch = beforeLaunch
+    }
+
+    /// Starts one logical job made up of one or more sequential subprocesses.
+    /// Cancellation remains sticky for the whole job, including gaps before a
+    /// process launches and the Metal-to-CPU retry boundary.
+    func beginCancellationScope() {
+        lock.lock()
+        precondition(currentProcess == nil, "Cannot begin a process job while another process is active")
+        cancellationRequested = false
+        lock.unlock()
+    }
+
+    func endCancellationScope() {
+        lock.lock()
+        if currentProcess == nil {
+            cancellationRequested = false
+        }
+        lock.unlock()
+    }
 
     func cancel() {
         lock.lock()
@@ -77,47 +122,100 @@ final class ProcessRunner: ProcessRunning {
         arguments: [String],
         environment: [String: String] = minimalSubprocessEnvironment()
     ) async throws -> ProcessOutput {
+        try await run(executableURL: executableURL, arguments: arguments,
+                      environment: environment, onStandardError: nil)
+    }
+
+    func run(
+        executableURL: URL,
+        arguments: [String],
+        environment: [String: String] = minimalSubprocessEnvironment(),
+        onStandardError: (@Sendable (Data) -> Void)?
+    ) async throws -> ProcessOutput {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let process = Process()
-                let outputBuffer = LockedDataBuffer()
-                let pipe = Pipe()
+                let stdoutBuffer = LockedDataBuffer()
+                let stderrBuffer = LockedDataBuffer()
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
 
                 process.executableURL = executableURL
                 process.arguments = arguments
                 process.environment = environment
-                process.standardOutput = pipe
-                process.standardError = pipe
+                process.standardOutput = stdoutPipe
+                process.standardError = stderrPipe
 
                 lock.lock()
-                currentProcess = process
-                cancellationRequested = false
+                let wasCancelledBeforeLaunch = cancellationRequested
+                if !wasCancelledBeforeLaunch {
+                    currentProcess = process
+                }
                 lock.unlock()
 
-                pipe.fileHandleForReading.readabilityHandler = { handle in
-                    outputBuffer.append(handle.availableData)
+                guard !wasCancelledBeforeLaunch else {
+                    continuation.resume(throwing: ProcessRunnerError.cancelled)
+                    return
+                }
+
+                stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+                    stdoutBuffer.append(handle.availableData)
+                }
+                stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let data = handle.availableData
+                    stderrBuffer.append(data)
+                    onStandardError?(data)
                 }
 
                 process.terminationHandler = { [weak self] proc in
-                    pipe.fileHandleForReading.readabilityHandler = nil
-                    outputBuffer.append(pipe.fileHandleForReading.readDataToEndOfFile())
+                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    stdoutBuffer.append(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
+                    let remainingError = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    stderrBuffer.append(remainingError)
+                    onStandardError?(remainingError)
 
-                    if self?.finishProcess() == true {
+                    if self?.finishProcess(proc) == true {
                         continuation.resume(throwing: ProcessRunnerError.cancelled)
                     } else {
                         continuation.resume(returning: ProcessOutput(
                             terminationStatus: proc.terminationStatus,
-                            data: outputBuffer.snapshot()
+                            stdoutData: stdoutBuffer.snapshot(),
+                            stderrData: stderrBuffer.snapshot()
                         ))
                     }
                 }
 
+                beforeLaunch?()
+                lock.lock()
+                let wasCancelledAtLaunch = cancellationRequested
+                if wasCancelledAtLaunch, currentProcess === process {
+                    currentProcess = nil
+                }
+                lock.unlock()
+                guard !wasCancelledAtLaunch else {
+                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    continuation.resume(throwing: ProcessRunnerError.cancelled)
+                    return
+                }
+
                 do {
                     try process.run()
+                    lock.lock()
+                    let cancelledWhileLaunching = cancellationRequested
+                    lock.unlock()
+                    if cancelledWhileLaunching, process.isRunning {
+                        process.terminate()
+                    }
                 } catch {
-                    pipe.fileHandleForReading.readabilityHandler = nil
-                    _ = finishProcess()
-                    continuation.resume(throwing: ProcessRunnerError.launchFailed(error.localizedDescription))
+                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    if finishProcess(process) {
+                        continuation.resume(throwing: ProcessRunnerError.cancelled)
+                    } else {
+                        continuation.resume(throwing: ProcessRunnerError.launchFailed(error.localizedDescription))
+                    }
                 }
             }
         } onCancel: {
@@ -125,12 +223,13 @@ final class ProcessRunner: ProcessRunning {
         }
     }
 
-    private func finishProcess() -> Bool {
+    private func finishProcess(_ process: Process) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         let wasCancelled = cancellationRequested
-        currentProcess = nil
-        cancellationRequested = false
+        if currentProcess === process {
+            currentProcess = nil
+        }
         return wasCancelled
     }
 }

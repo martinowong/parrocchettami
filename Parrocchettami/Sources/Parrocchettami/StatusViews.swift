@@ -84,7 +84,7 @@ struct SetupRequiredView: View {
                             .buttonStyle(.bordered)
                             .accessibilityHint("Checks again for the bundled transcription engine.")
                     }
-                    Text("Reinstall the app or contact the person who shared it with you.")
+                    SettingsLink { Text("Engine Settings…") }
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

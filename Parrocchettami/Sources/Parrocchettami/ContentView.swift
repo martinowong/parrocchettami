@@ -91,7 +91,7 @@ struct ContentView: View {
         return formatter
     }()
 
-    let supportedLanguages = TranscriptionLanguage.supported
+    private var supportedLanguages: [TranscriptionLanguage] { transcriber.engine.languages }
 
     private var isBusy: Bool {
         recorder.isRecording || recorder.isFinishingRecording
@@ -252,6 +252,10 @@ struct ContentView: View {
             if let entry = showDeleteEntryConfirmation {
                 Text("The transcription of \"\(entry.fileName)\" will be permanently removed.")
             }
+        }
+        .onChange(of: transcriber.engine) { _, engine in
+            if !engine.languages.contains(where: { $0.code == selectedLanguage }) { selectedLanguage = "" }
+            if !engine.languages.contains(where: { $0.code == defaultTranscriptionLanguage }) { defaultTranscriptionLanguage = "" }
         }
         .onChange(of: modelInstaller.isInstalled) { _, installed in
             if installed { Task { await transcriber.locateCLI() } }
@@ -416,7 +420,7 @@ struct ContentView: View {
             ideal: 230 * interfaceZoom.scale,
             max: 300 * interfaceZoom.scale
         )
-        .navigationTitle("Parrocchettami")
+        .navigationTitle("Parrocchettami Engine Lab")
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 Divider()
@@ -594,7 +598,7 @@ struct ContentView: View {
                     Text("New transcription")
                         .font(.largeTitle.bold())
 
-                    Label("All processing stays on this Mac", systemImage: "lock")
+                    Label("\(transcriber.engine.title) · On-device", systemImage: "lock")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -671,7 +675,7 @@ struct ContentView: View {
                 }
 
                 if let error = transcriber.cliError {
-                    if error.localizedCaseInsensitiveContains("model") {
+                    if transcriber.engine == .gguf && error.localizedCaseInsensitiveContains("model") {
                         ModelSetupView(installer: modelInstaller)
                     } else {
                         SetupRequiredView(message: error, onRetry: { Task { await transcriber.locateCLI() } })
@@ -708,6 +712,8 @@ struct ContentView: View {
 
     private var batchQueueDetail: some View {
         BatchQueueView(
+            engineName: transcriber.engine.title,
+            engineReady: transcriber.cliReady && (!transcriber.isTranscribing || batchQueue.isRunning),
             jobs: batchQueue.jobs,
             activeJobID: batchQueue.activeJobID,
             isRunning: batchQueue.isRunning,
@@ -809,6 +815,7 @@ struct ContentView: View {
                 .menuStyle(.borderlessButton)
                 .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
+                .disabled(supportedLanguages.count == 1)
                 .accessibilityLabel("Transcription language")
                 .accessibilityValue(selectedLanguageName)
 
@@ -1028,6 +1035,10 @@ struct ContentView: View {
     }
 
     private func startBatchQueue() {
+        guard transcriber.cliReady, !transcriber.isTranscribing else {
+            queueNotice = "Check your transcription engine in Settings before starting the queue."
+            return
+        }
         batchQueue.start(transcriber: transcriber) { job, result in
             let entry = history.add(
                 from: result,
@@ -1450,7 +1461,9 @@ private struct CreditsView: View {
                     ]
                 )
 
-                Text("Engine version: \(parakeetVersion)")
+                credit(title: "Cohere Metal", description: "Cohere Labs’ Nano model running locally using Bradley Farquharson’s Metal engine.", links: [("Engine", "https://github.com/BradleyFarquharson/cohere-metal"), ("Model", "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano")])
+                credit(title: "FluidAudio", description: "Parakeet inference with shared Core ML model files.", links: [("Source", "https://github.com/FluidInference/FluidAudio")])
+                Text("Selected engine: \(parakeetVersion)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 

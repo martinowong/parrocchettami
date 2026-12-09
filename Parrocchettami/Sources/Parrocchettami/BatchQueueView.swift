@@ -3,6 +3,8 @@ import SwiftUI
 struct BatchQueueView: View {
     @Environment(\.interfaceZoom) private var interfaceZoom
 
+    let engineName: String
+    let engineReady: Bool
     let jobs: [BatchTranscriptionJob]
     let activeJobID: UUID?
     let isRunning: Bool
@@ -35,7 +37,7 @@ struct BatchQueueView: View {
 
     private var processedProgress: Double {
         guard !jobs.isEmpty else { return 0 }
-        let activeFraction = activeJobID == nil ? 0 : (activeProgress ?? 0.05)
+        let activeFraction = jobs.contains(where: { $0.id == activeJobID && $0.status == .transcribing }) ? (activeProgress ?? 0) : 0
         return min((Double(processedCount) + activeFraction) / Double(jobs.count), 1)
     }
 
@@ -73,6 +75,12 @@ struct BatchQueueView: View {
                 primaryButton
             }
 
+            if !engineReady && !isRunning {
+                HStack {
+                    Label("Engine not ready", systemImage: "exclamationmark.circle")
+                    SettingsLink { Text("Engine Settings…") }
+                }.font(.callout)
+            }
             ProgressView(value: processedProgress)
                 .progressViewStyle(.linear)
                 .accessibilityLabel("Queue progress")
@@ -96,9 +104,10 @@ struct BatchQueueView: View {
     @ViewBuilder private var primaryButton: some View {
         if isRunning, !isPaused {
             Button("Pause After Current", action: onPauseAfterCurrent).buttonStyle(.bordered)
-        } else if !waitingJobs.isEmpty {
+        } else if !isRunning, !waitingJobs.isEmpty {
             Button(isPaused ? "Resume Queue" : "Start Queue", action: onStart)
                 .buttonStyle(.borderedProminent)
+                .disabled(!engineReady)
         }
     }
 
@@ -124,7 +133,7 @@ struct BatchQueueView: View {
     }
 
     private var summaryText: String {
-        let remaining = jobs.count - processedCount - (activeJobID == nil ? 0 : 1)
+        let remaining = waitingJobs.count
         var parts = ["\(processedCount) of \(jobs.count) processed", "\(completedCount) successful"]
         if failedCount + cancelledCount > 0 { parts.append("\(failedCount + cancelledCount) need attention") }
         if remaining > 0 { parts.append("\(remaining) remaining") }
@@ -132,10 +141,12 @@ struct BatchQueueView: View {
     }
 
     private var jobList: some View {
-        ScrollView {
+        let waiting = waitingJobs
+        let positions = Dictionary(uniqueKeysWithValues: waiting.enumerated().map { ($1.id, $0) })
+        return ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(jobs) { job in
-                    let waitingIndex = waitingJobs.firstIndex(where: { $0.id == job.id })
+                    let waitingIndex = positions[job.id]
                     BatchQueueRow(
                         job: job,
                         isActive: job.id == activeJobID,
@@ -143,7 +154,7 @@ struct BatchQueueView: View {
                         progress: job.id == activeJobID ? activeProgress : nil,
                         languages: languages,
                         canMoveEarlier: waitingIndex.map { $0 > 0 } ?? false,
-                        canMoveLater: waitingIndex.map { $0 < waitingJobs.count - 1 } ?? false,
+                        canMoveLater: waitingIndex.map { $0 < waiting.count - 1 } ?? false,
                         onCancel: { onCancel(job.id) },
                         onRetry: { onRetry(job.id) },
                         onRemove: { onRemove(job.id) },
@@ -162,7 +173,7 @@ struct BatchQueueView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            Text("Files run one at a time to keep memory use predictable.")
+            Label(engineName, systemImage: "cpu").help("Files are transcribed one at a time using this engine.")
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
             if completedCount > 0 {

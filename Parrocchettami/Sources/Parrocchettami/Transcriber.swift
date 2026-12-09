@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import FluidAudioBridge
 
 class Transcriber: ObservableObject {
     @Published var cliReady = false
@@ -11,29 +12,102 @@ class Transcriber: ObservableObject {
     @Published var debugLog: String = ""
     @Published var parakeetVersion: String = "Unknown"
 
+    @Published private(set) var engine = TranscriptionEngine(rawValue: UserDefaults.standard.string(forKey: "speechEngine") ?? "") ?? .gguf
+    @Published var batchActive = false
+    @Published private(set) var isInstalling = false
+    private let setupRunner = ProcessRunner()
+    let helperDirectory: URL?
+    init(helperDirectory: URL? = Bundle.main.resourceURL?.appendingPathComponent("bin")) {
+        self.helperDirectory = helperDirectory
+    }
+    @MainActor func installSelectedModel() async {
+        guard !isInstalling, !isTranscribing, !batchActive, engine != .gguf, let helperDirectory else { return }
+        isInstalling = true
+        defer { isInstalling = false }
+        setupRunner.beginCancellationScope()
+        defer { setupRunner.endCancellationScope() }
+        do {
+            let fluid = engine == .fluid
+            let executable = fluid ? helperDirectory.appendingPathComponent("ParrocchettamiFluidTranscriber") : URL(fileURLWithPath: "/bin/bash")
+            let args = fluid ? ["--download", "--model-dir", FluidModelCache.directory.path] : [helperDirectory.appendingPathComponent("setup-cohere.sh").path]
+            let output = try await setupRunner.run(executableURL: executable, arguments: args)
+            guard output.terminationStatus == 0 else { throw TranscriberError.notReady(String(output.stderrText.suffix(600))) }
+            await locateCLI()
+        } catch { cliError = "Model setup did not finish. " + error.localizedDescription }
+    }
+    @MainActor private var validationID = UUID()
+
+    @MainActor func selectEngine(_ value: TranscriptionEngine) async {
+        guard !isInstalling, !isTranscribing, !batchActive else { return }
+        engine = value
+        UserDefaults.standard.set(value.rawValue, forKey: "speechEngine")
+        await locateCLI()
+    }
+
     private var cliPath: String?
     private var modelPath: String?
     private let processRunner = ProcessRunner()
     private let cancelLock = NSLock()
-    private let transcriptionLock = NSLock()
     private var pendingCancel = false
-    private var transcriptionInProgress = false
 
     func cancel() {
         guard isTranscribing else { return }
         cancelLock.withLock { pendingCancel = true }
         processRunner.cancel()
-        isTranscribing = false
-        transcriptionPhase = .idle
+        transcriptionPhase = .stopping
         transcriptionProgress = nil
     }
 
     @MainActor
     func locateCLI() async {
+        guard !isTranscribing else { return }
+        let id = UUID()
+        validationID = id
         cliReady = false
         cliError = nil
         cliPath = nil
         modelPath = nil
+        parakeetVersion = engine.title
+        if engine != .gguf {
+            let name = engine == .fluid ? "ParrocchettamiFluidTranscriber" : "cohere-metal"
+            let helper = helperDirectory?.appendingPathComponent(name)
+            guard let helper, FileManager.default.isExecutableFile(atPath: helper.path) else {
+                cliError = "The engine helper is missing. Build Engine Lab with ./run.sh."
+                return
+            }
+            let directory: URL
+            if engine == .fluid {
+                directory = FluidModelCache.directory
+                guard FluidModelCache.missingNames(in: directory).isEmpty else {
+                    cliError = "Shared FluidAudio model missing. Open Settings to download it or choose another engine."
+                    return
+                }
+                do {
+                    let check = try await ProcessRunner().run(executableURL: helper, arguments: ["--validate", "--model-dir", directory.path])
+                    guard validationID == id else { return }
+                    guard check.terminationStatus == 0 else { throw TranscriberError.notReady(check.stderrText) }
+                } catch {
+                    guard validationID == id else { return }
+                    cliError = "FluidAudio could not load its shared model. " + error.localizedDescription
+                    return
+                }
+            } else {
+                guard #available(macOS 26, *), ProcessInfo.processInfo.machineHardwareIsAppleSilicon else {
+                    cliError = "This experimental Metal backend requires an Apple Silicon Mac with macOS 26 or newer. Choose another engine in Settings."
+                    return
+                }
+                directory = TranscriptionEngine.cohereDirectory
+                guard TranscriptionEngine.hasCohereModel(directory) else {
+                    cliError = "Cohere needs its own speech model. Open Settings to download it or choose another engine."
+                    return
+                }
+            }
+            cliPath = helper.path
+            modelPath = directory.path
+            debugLog = "\(engine.title)\n\(directory.path)"
+            cliReady = true
+            return
+        }
         var log = ""
         let candidates = cliSearchPaths()
         log += "Looking for parakeet-cli:\n"
@@ -52,6 +126,7 @@ class Transcriber: ObservableObject {
             return
         }
         let engineVersion = await Self.readParakeetVersion(atPath: cliPath!)
+        guard validationID == id else { return }
         parakeetVersion = engineVersion
         log += "Version: \(engineVersion)\n"
 
@@ -59,7 +134,8 @@ class Transcriber: ObservableObject {
         log += "\nLooking for model:\n"
         for path in modelCandidates {
             let exists = FileManager.default.fileExists(atPath: path)
-            let isValid = exists && modelCandidateIsValid(atPath: path)
+            let isValid = await Task.detached { exists && self.modelCandidateIsValid(atPath: path) }.value
+            guard validationID == id else { return }
             let status = exists
                 ? (isValid ? "FOUND" : "FOUND but checksum failed")
                 : "not found"
@@ -80,43 +156,27 @@ class Transcriber: ObservableObject {
         debugLog = log
     }
 
+    @MainActor
     func transcribe(fileURL: URL, language: String = "") async throws -> TranscriptionResult {
-        let acquiredTranscriptionSlot = transcriptionLock.withLock { () -> Bool in
-            guard !transcriptionInProgress else { return false }
-            transcriptionInProgress = true
-            return true
+        guard !isTranscribing else { throw TranscriberError.alreadyTranscribing }
+        guard cliReady, let cli = cliPath, let model = modelPath else {
+            throw TranscriberError.notReady(cliError ?? "The engine is not ready yet.")
         }
-        guard acquiredTranscriptionSlot else {
-            throw TranscriberError.alreadyTranscribing
-        }
+        processRunner.beginCancellationScope()
+        isTranscribing = true
+        transcriptionPhase = .preparing
+        transcriptionProgress = nil
         defer {
-            transcriptionLock.withLock { transcriptionInProgress = false }
-        }
-
-        if cancelLock.withLock({ pendingCancel }) {
-            throw TranscriberError.cancelled
-        }
-
-        guard let cli = cliPath, let model = modelPath else {
-            let msg = "Not ready: CLI=\(cliPath ?? "nil") Model=\(modelPath ?? "nil")"
-            await logError(msg)
-            throw TranscriberError.notReady(msg)
-        }
-
-        await MainActor.run {
-            isTranscribing = true
-            transcriptionPhase = .preparing
+            processRunner.endCancellationScope()
+            cancelLock.withLock { pendingCancel = false }
+            isTranscribing = false
+            transcriptionPhase = .idle
             transcriptionProgress = nil
         }
-        defer {
-            cancelLock.withLock { pendingCancel = false }
-            Task { @MainActor in
-                isTranscribing = false
-                transcriptionPhase = .idle
-                transcriptionProgress = nil
-            }
-        }
+        return try await perform(fileURL: fileURL, language: language, engine: engine, cli: cli, model: model)
+    }
 
+    private func perform(fileURL: URL, language: String, engine: TranscriptionEngine, cli: String, model: String) async throws -> TranscriptionResult {
         let needsScoped = fileURL.startAccessingSecurityScopedResource()
         defer { if needsScoped { fileURL.stopAccessingSecurityScopedResource() } }
 
@@ -132,7 +192,7 @@ class Transcriber: ObservableObject {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        let tempFile = tempDir.appendingPathComponent(fileURL.lastPathComponent)
+        let tempFile = tempDir.appendingPathComponent("source").appendingPathExtension(fileURL.pathExtension)
         do {
             try FileManager.default.copyItem(at: fileURL, to: tempFile)
         } catch {
@@ -140,7 +200,7 @@ class Transcriber: ObservableObject {
             throw TranscriberError.processFailed("Cannot copy audio file: \(error.localizedDescription)")
         }
 
-        let wavFile = tempDir.appendingPathComponent("transcribe_input.wav")
+        let wavFile = tempDir.appendingPathComponent(UUID().uuidString + ".wav")
 
         let ext = fileURL.pathExtension.lowercased()
         do {
@@ -212,6 +272,13 @@ class Transcriber: ObservableObject {
                     transcriptionProgress = progressBeforeSection
                 }
 
+                if engine != .gguf {
+                    let result = try await engine.runSection(cli: URL(fileURLWithPath: cli), model: model, audio: chunk.url, language: language, runner: processRunner)
+                    completedSections.append((result, chunk.startTime))
+                    completedSectionDuration += chunk.duration
+                    continue
+                }
+
                 var args = [
                     "transcribe",
                     "--model", model,
@@ -253,13 +320,14 @@ class Transcriber: ObservableObject {
             await MainActor.run {
                 debugLog = finalDebugLog
             }
+            if cancelLock.withLock({ pendingCancel }) { throw TranscriberError.cancelled }
             return result
         } catch ProcessRunnerError.cancelled {
             throw TranscriberError.cancelled
         } catch let error as TranscriberError {
             throw error
         } catch {
-            throw TranscriberError.processFailed("Cannot run parakeet-cli: \(error.localizedDescription)")
+            throw TranscriberError.processFailed("Cannot run \(engine.title): \(error.localizedDescription)")
         }
     }
 
@@ -373,7 +441,7 @@ enum ParakeetOutputDecoder {
 
     static func decode(_ output: ProcessOutput) throws -> (result: TranscriptionResult, debugLog: String) {
         let raw = output.text
-        let sanitized = sanitizeJSONOutput(raw)
+        let sanitized = sanitizeJSONOutput(output.stdoutText)
 
         let candidates = jsonObjects(in: sanitized)
 
@@ -671,6 +739,7 @@ enum TranscriptionPhase: Equatable {
     case converting
     case transcribing
     case transcribingSection(Int, Int)
+    case stopping
     case retryingOnCPU
     case formatting
 
@@ -686,6 +755,7 @@ enum TranscriptionPhase: Equatable {
             return "Transcribing audio"
         case .transcribingSection(let current, let total):
             return "Transcribing section \(current) of \(total)"
+        case .stopping: return "Stopping…"
         case .retryingOnCPU:
             return "Retrying with reduced memory"
         case .formatting:
@@ -704,7 +774,7 @@ struct TimedWord: Codable {
     let w: String
     let start: Double
     let end: Double
-    let conf: Double
+    let conf: Double?
 }
 
 struct TranscriptionResponse: Codable {

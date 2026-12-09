@@ -50,6 +50,7 @@ final class BatchTranscriptionQueue: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var isPaused = false
 
+    private var onStop: (() -> Void)?
     private var runnerTask: Task<Void, Never>?
     private var completedResults: [UUID: TranscriptionResult] = [:]
     private let defaults: UserDefaults
@@ -123,6 +124,9 @@ final class BatchTranscriptionQueue: ObservableObject {
         transcriber: Transcriber,
         onComplete: @escaping @MainActor (BatchTranscriptionJob, TranscriptionResult) -> UUID
     ) {
+        guard !isRunning, jobs.contains(where: { $0.status == .waiting }) else { return }
+        transcriber.batchActive = true
+        onStop = { transcriber.batchActive = false }
         start(
             transcribe: { url, language in
                 try await transcriber.transcribe(fileURL: url, language: language)
@@ -231,6 +235,8 @@ final class BatchTranscriptionQueue: ObservableObject {
             activeJobID = nil
             isRunning = false
             runnerTask = nil
+            onStop?()
+            onStop = nil
             persist()
         }
 

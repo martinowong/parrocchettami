@@ -27,8 +27,12 @@ final class ModelInstaller: NSObject, ObservableObject {
     }
 
     override init() {
-        isInstalled = Self.modelFileIsValid(at: Self.installedModelURL)
+        isInstalled = false
         super.init()
+        Task { @MainActor [weak self] in
+            let valid = await Task.detached { Self.modelFileIsValid(at: Self.installedModelURL) }.value
+            if valid { self?.isInstalled = true }
+        }
     }
 
     static var installedModelURL: URL {

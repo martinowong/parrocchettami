@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+echo "Engine Lab is local only. Use ./run.sh; release packaging is disabled." >&2
+exit 1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PACKAGE_DIR="$SCRIPT_DIR/Parrocchettami"

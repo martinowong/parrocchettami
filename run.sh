@@ -3,7 +3,18 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$SCRIPT_DIR/Parrocchettami"
-APP_BUNDLE="$APP_DIR/.build/Parrocchettami.app"
+APP_BUNDLE="${TMPDIR:-/tmp}/parrocchettami-engine-lab/Parrocchettami Engine Lab.app"
+cohere="${COHERE_SOURCE_DIR:-$APP_DIR/.build/cohere-metal-src}"
+rev=03ee5b8c0597c8bd414875944ddacbac96985d58
+if [[ ! -d "$cohere/.git" ]]; then
+    mkdir -p "$cohere"
+    git -C "$cohere" init -q
+    git -C "$cohere" fetch --depth 1 https://github.com/BradleyFarquharson/cohere-metal.git "$rev"
+    git -C "$cohere" checkout -q --detach FETCH_HEAD
+fi
+[[ "$(git -C "$cohere" rev-parse HEAD)" == "$rev" ]] || { echo "Unexpected Cohere revision" >&2; exit 1; }
+swift build --package-path "$cohere" -c release --product cohere-metal
+cohere_bin="$(swift build --package-path "$cohere" -c release --show-bin-path)"
 
 export PARROCCHETTAMI_HOME="$SCRIPT_DIR"
 
@@ -18,7 +29,11 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
 
-cp "$BIN_SRC" "$APP_BUNDLE/Contents/MacOS/Parrocchettami"
+cp "$BIN_SRC" "$APP_BUNDLE/Contents/MacOS/Parrocchettami Engine Lab"
+cp "$(dirname "$BIN_SRC")/ParrocchettamiFluidTranscriber" "$cohere_bin/cohere-metal" "$APP_BUNDLE/Contents/Resources/bin/"
+cp -R "$cohere_bin/cohere-metal_CohereMetal.bundle" "$APP_BUNDLE/Contents/Resources/bin/"
+cp "$SCRIPT_DIR/scripts/setup-cohere.sh" "$APP_BUNDLE/Contents/Resources/bin/"
+cp "$cohere/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE-cohere-metal"
 cp "$SCRIPT_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
 cp "$SCRIPT_DIR/THIRD_PARTY_NOTICES.md" "$APP_BUNDLE/Contents/Resources/THIRD_PARTY_NOTICES.md"
 mkdir -p "$APP_BUNDLE/Contents/Resources/Tutorial"
@@ -71,11 +86,11 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>Parrocchettami</string>
+    <string>Parrocchettami Engine Lab</string>
     <key>CFBundleIdentifier</key>
-    <string>com.parrocchettami.app</string>
+    <string>com.parrocchettami.engine-lab</string>
     <key>CFBundleName</key>
-    <string>Parrocchettami</string>
+    <string>Parrocchettami Engine Lab</string>
     <key>CFBundleVersion</key>
     <string>1.0</string>
     <key>CFBundleShortVersionString</key>
@@ -105,6 +120,8 @@ PLIST
 
 echo "Launching Parrocchettami..."
 xattr -dr com.apple.quarantine "$APP_BUNDLE" 2>/dev/null || true
-pkill -f Parrocchettami 2>/dev/null || true
-sleep 1
-open -n "$APP_BUNDLE"
+xattr -cr "$APP_BUNDLE"
+codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+echo "Built: $APP_BUNDLE"
+if [[ "${1:-}" != --build-only ]]; then open "$APP_BUNDLE"; fi

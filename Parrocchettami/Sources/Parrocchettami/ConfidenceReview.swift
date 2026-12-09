@@ -6,7 +6,7 @@ struct ConfidenceIssue {
     let range: Range<String.Index>
 
     var confidenceLabel: String {
-        "\(Int((word.conf * 100).rounded()))% confidence"
+        word.conf.map { "\(Int(($0 * 100).rounded()))% confidence" } ?? "Confidence unavailable"
     }
 }
 
@@ -17,7 +17,7 @@ enum ConfidenceReview {
         in words: [TimedWord],
         threshold: Double = defaultThreshold
     ) -> [TimedWord] {
-        words.filter { $0.conf < threshold }
+        words.filter { ($0.conf ?? 1) < threshold }
     }
 
     static func ranges(
@@ -47,7 +47,7 @@ enum ConfidenceReview {
                 range: searchRange
             ) else { continue }
 
-            if word.conf < threshold {
+            if let confidence = word.conf, confidence < threshold {
                 issues.append(ConfidenceIssue(word: word, range: range))
             }
             searchStart = range.upperBound
@@ -83,7 +83,7 @@ enum ConfidenceReview {
                     options: [.caseInsensitive, .diacriticInsensitive]
                   ) else { continue }
 
-            if word.conf < threshold {
+            if let confidence = word.conf, confidence < threshold {
                 attributed[range].backgroundColor = Color.orange.opacity(
                     issueIndex == currentIssueIndex ? 0.48 : 0.22
                 )

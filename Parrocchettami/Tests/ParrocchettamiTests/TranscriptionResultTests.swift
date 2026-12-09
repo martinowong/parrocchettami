@@ -29,7 +29,7 @@ final class TranscriptionResultTests: XCTestCase {
         XCTAssertEqual(merged.words.count, 4)
         XCTAssertEqual(merged.words[2].start, 240.2, accuracy: 0.001)
         XCTAssertEqual(merged.words[3].end, 241, accuracy: 0.001)
-        XCTAssertEqual(merged.words[2].conf, 0.7, accuracy: 0.001)
+        XCTAssertEqual(merged.words[2].conf ?? -1, 0.7, accuracy: 0.001)
     }
 
     func testMarkdownFormattingReturnsFullText() {

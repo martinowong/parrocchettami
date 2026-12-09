@@ -793,7 +793,7 @@ struct TranscriptView: View {
                 Text("“\(currentConfidenceWord.w.trimmingCharacters(in: .whitespacesAndNewlines))”")
                     .font(.system(size: 12 * interfaceZoom, weight: .medium))
                     .lineLimit(1)
-                Text("\(Int((currentConfidenceWord.conf * 100).rounded()))% confidence")
+                Text(currentConfidenceWord.conf.map { "\(Int(($0 * 100).rounded()))% confidence" } ?? "Confidence unavailable")
                     .font(.system(size: 11 * interfaceZoom).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize()

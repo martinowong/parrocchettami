@@ -8,6 +8,7 @@ struct ParrocchettamiApp: App {
     @StateObject private var history = HistoryManager()
 
     init() {
+        NSApplication.shared.dockTile.badgeLabel = "Lab"
         NSApplication.shared.setActivationPolicy(.regular)
     }
 
@@ -36,6 +37,7 @@ struct ParrocchettamiApp: App {
 
         Settings {
             SettingsView()
+                .environmentObject(transcriber)
                 .environmentObject(appUpdater)
                 .environmentObject(history)
         }

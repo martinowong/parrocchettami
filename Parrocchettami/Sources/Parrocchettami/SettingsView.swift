@@ -3,25 +3,58 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage("historyRetentionLimit") private var historyRetentionLimit = 0
     @AppStorage("defaultTranscriptionLanguage") private var defaultTranscriptionLanguage = ""
-    @EnvironmentObject private var appUpdater: AppUpdater
+    @EnvironmentObject private var transcriber: Transcriber
 
     var body: some View {
         TabView {
             Form {
-                Section("Transcription") {
+                Section {
+                    Picker("Engine", selection: Binding(get: { transcriber.engine }, set: { value in
+                        Task { await transcriber.selectEngine(value) }
+                    })) {
+                        ForEach(TranscriptionEngine.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .disabled(transcriber.isTranscribing || transcriber.batchActive || transcriber.isInstalling)
+                    if transcriber.isTranscribing || transcriber.batchActive {
+                        Text("You can switch after this transcription or queue finishes.").font(.caption)
+                    } else if transcriber.isInstalling {
+                        HStack { ProgressView().controlSize(.small); Text("Preparing the speech model…") }
+                    } else if let error = transcriber.cliError {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                        if transcriber.engine != .gguf, error.localizedCaseInsensitiveContains("model") {
+                            Button(transcriber.engine == .cohere ? "Download Cohere Model (871 MiB)…" : "Set Up Shared Model…") {
+                                Task { await transcriber.installSelectedModel() }
+                            }
+                        }
+                        Button("Check Again") { Task { await transcriber.locateCLI() } }
+                    } else if transcriber.cliReady {
+                        Label("Ready on this Mac", systemImage: "checkmark.circle")
+                    } else {
+                        HStack { ProgressView().controlSize(.small); Text("Checking engine…") }
+                    }
+                } header: {
+                    Text("Transcription engine")
+                } footer: {
+                    Text(transcriber.engine.detail)
+                }
+                Section {
                     Picker("Default language", selection: $defaultTranscriptionLanguage) {
-                        ForEach(TranscriptionLanguage.supported) { language in
+                        ForEach(transcriber.engine.languages) { language in
                             Text(language.name).tag(language.code)
                         }
                     }
 
-                    Text("Used when you start a new transcription. You can still change the language from the main window.")
+                    .disabled(transcriber.engine.languages.count == 1)
+                } header: {
+                    Text("Language")
+                } footer: {
+                    Text("Applies to new files and recordings.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Section("History") {
+                Section {
                     Picker("Keep recent transcripts", selection: $historyRetentionLimit) {
                         Text("All transcripts").tag(0)
                         Text("50 transcripts").tag(50)
@@ -30,6 +63,9 @@ struct SettingsView: View {
                         Text("500 transcripts").tag(500)
                     }
 
+                } header: {
+                    Text("History")
+                } footer: {
                     Text(historyRetentionLimit == 0
                          ? "Transcripts are kept until you delete them."
                          : "Archived transcripts are always kept. When this limit is reached, the oldest unarchived transcripts are permanently removed.")
@@ -38,13 +74,11 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Section("Updates") {
+                Section {
                     LabeledContent("Version", value: appVersion)
 
-                    Button("Check for Updates…") {
-                        appUpdater.checkForUpdates()
-                    }
-                    .disabled(!appUpdater.canCheckForUpdates)
+                } footer: {
+                    Text("Engine Lab keeps its history and settings separate from the regular app.")
                 }
             }
             .formStyle(.grouped)
