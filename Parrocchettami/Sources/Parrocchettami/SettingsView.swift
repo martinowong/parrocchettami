@@ -3,39 +3,47 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage("historyRetentionLimit") private var historyRetentionLimit = 0
     @AppStorage("defaultTranscriptionLanguage") private var defaultTranscriptionLanguage = ""
+    @EnvironmentObject private var appUpdater: AppUpdater
     @EnvironmentObject private var transcriber: Transcriber
 
     var body: some View {
         TabView {
             Form {
                 Section {
-                    Picker("Engine", selection: Binding(get: { transcriber.engine }, set: { value in
-                        Task { await transcriber.selectEngine(value) }
-                    })) {
-                        ForEach(TranscriptionEngine.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
+                    Toggle("Beta transcription engines", isOn: Binding(
+                        get: { transcriber.betaEnabled },
+                        set: { enabled in Task { await transcriber.setBetaEnabled(enabled) } }
+                    ))
                     .disabled(transcriber.isTranscribing || transcriber.batchActive || transcriber.isInstalling)
-                    if transcriber.isTranscribing || transcriber.batchActive {
-                        Text("You can switch after this transcription or queue finishes.").font(.caption)
-                    } else if transcriber.isInstalling {
-                        HStack { ProgressView().controlSize(.small); Text("Preparing the speech model…") }
-                    } else if let error = transcriber.cliError {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                        if transcriber.engine != .gguf, error.localizedCaseInsensitiveContains("model") {
-                            Button(transcriber.engine == .cohere ? "Download Cohere Model (871 MiB)…" : "Set Up Shared Model…") {
-                                Task { await transcriber.installSelectedModel() }
-                            }
+                    if transcriber.betaEnabled {
+                        Picker("Engine", selection: Binding(get: { transcriber.engine }, set: { value in
+                            Task { await transcriber.selectEngine(value) }
+                        })) {
+                            ForEach(TranscriptionEngine.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
-                        Button("Check Again") { Task { await transcriber.locateCLI() } }
-                    } else if transcriber.cliReady {
-                        Label("Ready on this Mac", systemImage: "checkmark.circle")
-                    } else {
-                        HStack { ProgressView().controlSize(.small); Text("Checking engine…") }
+                        .disabled(transcriber.isTranscribing || transcriber.batchActive || transcriber.isInstalling)
+                        if transcriber.isTranscribing || transcriber.batchActive {
+                            Text("You can switch after this transcription or queue finishes.").font(.caption)
+                        } else if transcriber.isInstalling {
+                            HStack { ProgressView().controlSize(.small); Text("Preparing the speech model…") }
+                        } else if let error = transcriber.cliError {
+                            Label(error, systemImage: "exclamationmark.triangle")
+                            if transcriber.engine != .gguf, error.localizedCaseInsensitiveContains("model") {
+                                Button(transcriber.engine == .cohere ? "Download Cohere Model (871 MiB)…" : "Set Up Shared Model…") {
+                                    Task { await transcriber.installSelectedModel() }
+                                }
+                            }
+                            Button("Check Again") { Task { await transcriber.locateCLI() } }
+                        } else if transcriber.cliReady {
+                            Label("Ready on this Mac", systemImage: "checkmark.circle")
+                        } else {
+                            HStack { ProgressView().controlSize(.small); Text("Checking engine…") }
+                        }
                     }
                 } header: {
                     Text("Transcription engine")
                 } footer: {
-                    Text(transcriber.engine.detail)
+                    Text(transcriber.betaEnabled ? transcriber.engine.detail : "Use Parakeet by default. Turn this on to try FluidAudio or Cohere. Models download only when requested.")
                 }
                 Section {
                     Picker("Default language", selection: $defaultTranscriptionLanguage) {
@@ -77,8 +85,10 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Version", value: appVersion)
 
-                } footer: {
-                    Text("Engine Lab keeps its history and settings separate from the regular app.")
+                    Button("Check for Updates…") { appUpdater.checkForUpdates() }
+                        .disabled(!appUpdater.canCheckForUpdates)
+                } header: {
+                    Text("Updates")
                 }
             }
             .formStyle(.grouped)

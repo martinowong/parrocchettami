@@ -420,7 +420,7 @@ struct ContentView: View {
             ideal: 230 * interfaceZoom.scale,
             max: 300 * interfaceZoom.scale
         )
-        .navigationTitle("Parrocchettami Engine Lab")
+        .navigationTitle("Parrocchettami")
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 Divider()

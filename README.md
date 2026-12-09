@@ -1,12 +1,12 @@
 # Parrocchettami
 
-**Engine Lab (experimental branch):** Run `./run.sh` to build and open **Parrocchettami Engine Lab**. Use **Settings → General → Transcription engine** to choose Parakeet GGUF (default), FluidAudio Core ML, or Cohere Nano Metal. This build has separate preferences, queue and history. It cannot update or publish the regular app.
-
-The local developer build expects the GGUF engine/resources from `./setup.sh`. Building Cohere requires Xcode and access to its pinned Git revision; alternatively set `COHERE_SOURCE_DIR` to an existing checkout at that revision. This experiment enables Cohere on Apple Silicon with macOS 26+. Its optional 871 MiB timestamp-capable weights are downloaded and checksum-verified on request, not bundled. A complete existing `~/.cache/cohere-metal/nano` export takes precedence. FluidAudio reads its shared Parakeet v3 model directly and only downloads missing components when requested.
-
-Switching affects future transcriptions, not saved results. The engine is locked while a queue runs. FluidAudio uses automatic language detection. Cohere uses verbatim mode and word timestamps; it does not report word confidence. Runs use the existing conversion, quiet-boundary splitting, queue and export pipeline. This branch is based on the batch-enabled app, not the experimental speaker-diarization branch.
-
 A native macOS app for local, offline audio transcription using NVIDIA Parakeet speech recognition. No cloud, no Python, no internet required after initial setup.
+
+## Beta transcription engines
+
+In **Settings → General**, turn on **Beta transcription engines** to select FluidAudio (Core ML) or Cohere Nano (Metal, Apple Silicon on macOS 26+). The default is Parakeet GGUF. Switching Beta off immediately restores GGUF without deleting models or changing saved transcripts. Engine changes are locked during transcription, model setup, and active queues.
+
+Model downloads are opt-in. FluidAudio reuses its shared Parakeet v3 Core ML cache; Cohere reuses a complete timestamp-capable `~/.cache/cohere-metal/nano` export or installs checked weights under Application Support. FluidAudio detects language automatically; Cohere supports verbatim text and word timestamps but not word confidence. Building the helpers uses a pinned Cohere Git revision; optionally set `COHERE_SOURCE_DIR` to an existing matching checkout.
 
 ## Features
 

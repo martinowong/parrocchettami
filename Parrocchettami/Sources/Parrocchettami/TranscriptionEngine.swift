@@ -42,12 +42,20 @@ enum TranscriptionEngine: String, CaseIterable {
         }
     }
 
+    static var installedCohereDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Parrocchettami/models/cohere-nano", isDirectory: true)
+    }
+
     static var cohereDirectory: URL {
         let fm = FileManager.default
         let shared = fm.homeDirectoryForCurrentUser.appendingPathComponent(".cache/cohere-metal/nano")
-        let root = ProcessInfo.processInfo.environment["PARROCCHETTAMI_HOME"] ?? fm.currentDirectoryPath
-        let local = URL(fileURLWithPath: root).appendingPathComponent("models/cohere-nano")
-        return hasCohereModel(shared) ? shared : local
+        if hasCohereModel(shared) { return shared }
+        if let root = ProcessInfo.processInfo.environment["PARROCCHETTAMI_HOME"] {
+            let local = URL(fileURLWithPath: root).appendingPathComponent("models/cohere-nano")
+            if hasCohereModel(local) { return local }
+        }
+        return installedCohereDirectory
     }
 
     static func hasCohereModel(_ url: URL) -> Bool {

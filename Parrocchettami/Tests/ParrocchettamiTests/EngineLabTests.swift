@@ -26,13 +26,38 @@ final class EngineLabTests: XCTestCase {
         XCTAssertTrue(ConfidenceReview.lowConfidenceWords(in: [restored]).isEmpty)
     }
 
+    @MainActor func testBetaIsOptInAndDisablingRestoresGGUF() async throws {
+        let suite = "BetaTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("cohere", forKey: "speechEngine")
+        let app = Transcriber(helperDirectory: nil, defaults: defaults)
+        XCTAssertFalse(app.betaEnabled)
+        XCTAssertEqual(app.engine, .gguf)
+        await app.selectEngine(.fluid)
+        XCTAssertEqual(app.engine, .gguf)
+        await app.setBetaEnabled(true)
+        await app.selectEngine(.fluid)
+        XCTAssertEqual(Transcriber(defaults: defaults).engine, .fluid)
+        app.batchActive = true
+        await app.setBetaEnabled(false)
+        XCTAssertTrue(app.betaEnabled)
+        app.batchActive = false
+        await app.setBetaEnabled(false)
+        XCTAssertFalse(app.betaEnabled)
+        XCTAssertEqual(app.engine, .gguf)
+        XCTAssertEqual(Transcriber(defaults: defaults).engine, .gguf)
+    }
+
     @MainActor func testSwitchAndTranscribeWithBundledEngines() async throws {
         let env = ProcessInfo.processInfo.environment
         let bin = try XCTUnwrapOrSkip(env["ENGINE_LAB_TEST_BIN"])
         let audio = URL(fileURLWithPath: try XCTUnwrap(env["ENGINE_LAB_TEST_AUDIO"]))
-        let previous = UserDefaults.standard.object(forKey: "speechEngine")
-        defer { UserDefaults.standard.set(previous, forKey: "speechEngine") }
-        let transcriber = Transcriber(helperDirectory: URL(fileURLWithPath: bin))
+        let suite = "EngineIntegration-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transcriber = Transcriber(helperDirectory: URL(fileURLWithPath: bin), defaults: defaults)
+        await transcriber.setBetaEnabled(true)
         for engine in [TranscriptionEngine.cohere, .fluid, .gguf] {
             await transcriber.selectEngine(engine)
             XCTAssertTrue(transcriber.cliReady, transcriber.cliError ?? "Not ready")

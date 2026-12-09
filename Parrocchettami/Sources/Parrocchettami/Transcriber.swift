@@ -12,16 +12,22 @@ class Transcriber: ObservableObject {
     @Published var debugLog: String = ""
     @Published var parakeetVersion: String = "Unknown"
 
-    @Published private(set) var engine = TranscriptionEngine(rawValue: UserDefaults.standard.string(forKey: "speechEngine") ?? "") ?? .gguf
+    private let defaults: UserDefaults
+    @Published private(set) var betaEnabled: Bool
+    @Published private(set) var engine: TranscriptionEngine
     @Published var batchActive = false
     @Published private(set) var isInstalling = false
     private let setupRunner = ProcessRunner()
     let helperDirectory: URL?
-    init(helperDirectory: URL? = Bundle.main.resourceURL?.appendingPathComponent("bin")) {
+    init(helperDirectory: URL? = Bundle.main.resourceURL?.appendingPathComponent("bin"), defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let enabled = defaults.bool(forKey: "betaTranscriptionEngines")
+        betaEnabled = enabled
+        engine = enabled ? TranscriptionEngine(rawValue: defaults.string(forKey: "speechEngine") ?? "") ?? .gguf : .gguf
         self.helperDirectory = helperDirectory
     }
     @MainActor func installSelectedModel() async {
-        guard !isInstalling, !isTranscribing, !batchActive, engine != .gguf, let helperDirectory else { return }
+        guard betaEnabled, !isInstalling, !isTranscribing, !batchActive, engine != .gguf, let helperDirectory else { return }
         isInstalling = true
         defer { isInstalling = false }
         setupRunner.beginCancellationScope()
@@ -29,7 +35,7 @@ class Transcriber: ObservableObject {
         do {
             let fluid = engine == .fluid
             let executable = fluid ? helperDirectory.appendingPathComponent("ParrocchettamiFluidTranscriber") : URL(fileURLWithPath: "/bin/bash")
-            let args = fluid ? ["--download", "--model-dir", FluidModelCache.directory.path] : [helperDirectory.appendingPathComponent("setup-cohere.sh").path]
+            let args = fluid ? ["--download", "--model-dir", FluidModelCache.directory.path] : [helperDirectory.appendingPathComponent("setup-cohere.sh").path, TranscriptionEngine.installedCohereDirectory.path]
             let output = try await setupRunner.run(executableURL: executable, arguments: args)
             guard output.terminationStatus == 0 else { throw TranscriberError.notReady(String(output.stderrText.suffix(600))) }
             await locateCLI()
@@ -37,10 +43,18 @@ class Transcriber: ObservableObject {
     }
     @MainActor private var validationID = UUID()
 
+    @MainActor func setBetaEnabled(_ enabled: Bool) async {
+        guard betaEnabled != enabled, !isInstalling, !isTranscribing, !batchActive else { return }
+        betaEnabled = enabled
+        defaults.set(enabled, forKey: "betaTranscriptionEngines")
+        if !enabled { await selectEngine(.gguf) }
+    }
+
     @MainActor func selectEngine(_ value: TranscriptionEngine) async {
         guard !isInstalling, !isTranscribing, !batchActive else { return }
+        guard betaEnabled || value == .gguf else { return }
         engine = value
-        UserDefaults.standard.set(value.rawValue, forKey: "speechEngine")
+        defaults.set(value.rawValue, forKey: "speechEngine")
         await locateCLI()
     }
 
@@ -72,7 +86,7 @@ class Transcriber: ObservableObject {
             let name = engine == .fluid ? "ParrocchettamiFluidTranscriber" : "cohere-metal"
             let helper = helperDirectory?.appendingPathComponent(name)
             guard let helper, FileManager.default.isExecutableFile(atPath: helper.path) else {
-                cliError = "The engine helper is missing. Build Engine Lab with ./run.sh."
+                cliError = "This app is missing the selected engine helper. Switch back to Parakeet or reinstall the app."
                 return
             }
             let directory: URL

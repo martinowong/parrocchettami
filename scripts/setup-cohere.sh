@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Install only the pinned timestamp-capable Nano export. No Python required.
 set -euo pipefail
-root="$(cd "$(dirname "$0")/.." && pwd)"
-root="${PARROCCHETTAMI_HOME:-$root}"
-mkdir -p "$root/models"
-target="$root/models/cohere-nano"
+target="${1:-$HOME/Library/Application Support/Parrocchettami/models/cohere-nano}"
+parent="$(dirname "$target")"
+mkdir -p "$parent"
+lock="$parent/.cohere-nano-install.lock"
+mkdir "$lock" || { echo "Another Cohere installation is active or interrupted." >&2; exit 1; }
+trap 'rmdir "$lock"' EXIT
 if [[ -e "$target" ]]; then echo "Existing model folder preserved. Move it aside manually before reinstalling: $target" >&2; exit 1; fi
-stage="$(mktemp -d "$root/models/.cohere-nano.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
+stage="$(mktemp -d "$parent/.cohere-nano.XXXXXX")"
+trap 'rm -rf "$stage"; rmdir "$lock"' EXIT
 base=https://huggingface.co/quangminhmd/cohere-transcribe-2.0-nano-metal/resolve/1c1db3bde13ceb6c6baf744f8f80ec9ad65c660c
 for f in index.json vocab.json alignment.json weights.bin; do
     if [[ -n "${COHERE_EXPORT_DIR:-}" ]]; then

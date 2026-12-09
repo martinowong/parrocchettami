@@ -155,7 +155,7 @@ class HistoryManager: ObservableObject {
             self.storageURL = storageURL
         } else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            let dir = appSupport.appendingPathComponent("Parrocchettami Engine Lab")
+            let dir = appSupport.appendingPathComponent("Parrocchettami")
             self.storageURL = dir.appendingPathComponent("history.json")
 
             do {

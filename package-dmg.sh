@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-echo "Engine Lab is local only. Use ./run.sh; release packaging is disabled." >&2
-exit 1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PACKAGE_DIR="$SCRIPT_DIR/Parrocchettami"
@@ -12,6 +10,7 @@ PARAKEET_VERSION="v0.5.0"
 PARAKEET_VERSION_NUMBER="${PARAKEET_VERSION#v}"
 SPARKLE_PUBLIC_ED_KEY="PEoX8+kHgqL9tcSGv8p8x268YAfyTHmEhzyrZ+AWXFg="
 SPARKLE_FEED_URL="https://martinowong.github.io/parrocchettami-site/appcast.xml"
+BUNDLE_ONLY="${2:-}"
 WORK_DIR="${TMPDIR:-/tmp}/parrocchettami-package-$VERSION"
 APP_BUNDLE="$WORK_DIR/$APP_NAME.app"
 STAGING_DIR="$WORK_DIR/dmg-root"
@@ -56,15 +55,19 @@ fi
 
 echo "Building $APP_NAME $VERSION for Apple Silicon..."
 BUILD_ARGS=(--package-path "$PACKAGE_DIR" -c release)
+SCRATCH_PATH="$PACKAGE_DIR/.build"
 if [[ "${PARROCCHETTAMI_DISABLE_SWIFTPM_SANDBOX:-0}" == "1" ]]; then
-    BUILD_ARGS+=(--disable-sandbox --scratch-path "${TMPDIR:-/tmp}/parrocchettami-package-build")
+    SCRATCH_PATH="${TMPDIR:-/tmp}/parrocchettami-package-build"
+    BUILD_ARGS+=(--disable-sandbox --scratch-path "$SCRATCH_PATH")
 fi
 swift build "${BUILD_ARGS[@]}"
 BIN_DIR="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)"
 APP_EXECUTABLE="$BIN_DIR/$APP_NAME"
 
 rm -rf "$WORK_DIR"
-rm -f "$DMG_PATH" "$DMG_PATH.sha256" "$LATEST_DMG_PATH" "$LATEST_SHA256_PATH"
+if [[ "$BUNDLE_ONLY" != "--bundle-only" ]]; then
+    rm -f "$DMG_PATH" "$DMG_PATH.sha256" "$LATEST_DMG_PATH" "$LATEST_SHA256_PATH"
+fi
 mkdir -p "$WORK_DIR" "$DIST_DIR"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Frameworks"
@@ -74,6 +77,7 @@ mkdir -p "$APP_BUNDLE/Contents/Resources/lib"
 /bin/cp -X "$APP_EXECUTABLE" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 /usr/bin/ditto "$SPARKLE_FRAMEWORK_SOURCE" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
 /bin/cp -X "$CLI_SOURCE" "$APP_BUNDLE/Contents/Resources/bin/parakeet-cli"
+bash "$SCRIPT_DIR/scripts/bundle-beta-engines.sh" "$APP_BUNDLE" "$BIN_DIR" "$SCRATCH_PATH"
 "$SCRIPT_DIR/scripts/bundle-opusdec.sh" "$APP_BUNDLE" --required
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME" "$APP_BUNDLE/Contents/Resources/bin/"*
 
@@ -159,6 +163,9 @@ xattr -cr "$APP_BUNDLE"
 
 echo "Signing nested CLI and app with identity: $SIGN_IDENTITY"
 codesign --force --deep --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
+for helper in cohere-metal ParrocchettamiFluidTranscriber; do
+    codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/bin/$helper"
+done
 # parakeet-cli from GitHub release — ad-hoc sign it so codesign --verify passes
 codesign --remove-signature "$APP_BUNDLE/Contents/Resources/bin/parakeet-cli" 2>/dev/null || true
 codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/bin/parakeet-cli"
@@ -176,6 +183,11 @@ codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$SIGN_
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 codesign -d --entitlements :- "$APP_BUNDLE" 2>&1 | grep -q "com.apple.security.device.audio-input"
 codesign -d --entitlements :- "$APP_BUNDLE" 2>&1 | grep -q "com.apple.security.cs.disable-library-validation"
+
+if [[ "$BUNDLE_ONLY" == "--bundle-only" ]]; then
+    echo "Verified release app bundle: $APP_BUNDLE"
+    exit 0
+fi
 
 mkdir -p "$STAGING_DIR"
 ditto "$APP_BUNDLE" "$STAGING_DIR/$APP_NAME.app"

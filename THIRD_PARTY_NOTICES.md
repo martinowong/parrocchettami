@@ -5,6 +5,12 @@ Public License, version 3 or later. See `LICENSE`.
 
 Parrocchettami distributes or downloads the following third-party components.
 
+## Optional beta transcription engines
+
+The cohere-metal engine by Bradley Farquharson is distributed under the MIT license (see LICENSE-cohere-metal in the app resources). Its separately downloadable Cohere Labs Transcribe 2.0 Nano model is Apache-2.0. Source: https://github.com/BradleyFarquharson/cohere-metal
+
+FluidAudio 0.15.5 is distributed under Apache-2.0; its license and third-party notices accompany the helper in the app resources. Source: https://github.com/FluidInference/FluidAudio
+
 ## parakeet.cpp
 
 Source: https://github.com/mudler/parakeet.cpp

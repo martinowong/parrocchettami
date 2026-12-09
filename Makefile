@@ -10,7 +10,7 @@ build:
 	cd $(APP_DIR) && swift build
 
 run:
-	cd "$(APP_DIR)" && PARROCCHETTAMI_HOME="$(PROJECT_DIR)" swift run
+	bash "$(PROJECT_DIR)/run.sh"
 
 clean:
 	cd $(APP_DIR) && swift package clean
