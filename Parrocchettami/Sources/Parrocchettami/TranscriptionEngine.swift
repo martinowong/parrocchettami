@@ -30,17 +30,25 @@ enum TranscriptionEngine: String, CaseIterable {
         }
     }
 
+    func language(for code: String) -> TranscriptionLanguage {
+        languages.first { $0.code == code } ?? .auto
+    }
+
     var languages: [TranscriptionLanguage] {
         switch self {
         case .gguf: return TranscriptionLanguage.supported
-        case .fluid: return [.init(code: "", name: "Auto-detect")]
+        case .fluid: return [.auto]
         case .cohere:
-            let codes = ["en","it","ar","zh","nl","fr","de","el","ja","ko","pl","pt","es","vi"]
-            return [.init(code: "", name: "Auto-detect")] + codes.map {
-                TranscriptionLanguage(code: $0, name: Locale.current.localizedString(forLanguageCode: $0) ?? $0)
-            }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            return Self.cohereLanguages
         }
     }
+
+    private static let cohereLanguages: [TranscriptionLanguage] = {
+        let codes = ["en", "it", "ar", "zh", "nl", "fr", "de", "el", "ja", "ko", "pl", "pt", "es", "vi"]
+        return [.auto] + codes.map {
+            TranscriptionLanguage(code: $0, name: Locale.current.localizedString(forLanguageCode: $0) ?? $0)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }()
 
     static var installedCohereDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

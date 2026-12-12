@@ -54,14 +54,14 @@ if ! printf "%s" "$CLI_VERSION_OUTPUT" | grep -Eq "(^|[^0-9])v?${PARAKEET_VERSIO
 fi
 
 echo "Building $APP_NAME $VERSION for Apple Silicon..."
-BUILD_ARGS=(--package-path "$PACKAGE_DIR" -c release)
+BUILD_ARGS=(-c release)
 SCRATCH_PATH="$PACKAGE_DIR/.build"
 if [[ "${PARROCCHETTAMI_DISABLE_SWIFTPM_SANDBOX:-0}" == "1" ]]; then
     SCRATCH_PATH="${TMPDIR:-/tmp}/parrocchettami-package-build"
     BUILD_ARGS+=(--disable-sandbox --scratch-path "$SCRATCH_PATH")
 fi
-swift build "${BUILD_ARGS[@]}"
-BIN_DIR="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)"
+bash "$SCRIPT_DIR/scripts/build-macos.sh" "${BUILD_ARGS[@]}"
+BIN_DIR="$(bash "$SCRIPT_DIR/scripts/build-macos.sh" "${BUILD_ARGS[@]}" --show-bin-path)"
 APP_EXECUTABLE="$BIN_DIR/$APP_NAME"
 
 rm -rf "$WORK_DIR"

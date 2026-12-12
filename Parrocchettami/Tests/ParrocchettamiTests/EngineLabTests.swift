@@ -5,18 +5,57 @@ import SwiftUI
 final class EngineLabTests: XCTestCase {
     @MainActor func testSettingsLayoutPreview() throws {
         guard let destination = ProcessInfo.processInfo.environment["ENGINE_LAB_PREVIEW"] else { throw XCTSkip("Optional native layout preview") }
-        let transcriber = Transcriber()
+        let suite = "Layout-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = HistoryManager(storageURL: FileManager.default.temporaryDirectory.appendingPathComponent(suite).appendingPathComponent("history.json"))
+        let transcriber = Transcriber(defaults: defaults)
         transcriber.cliReady = true
-        let host = NSHostingView(rootView: SettingsView().environmentObject(transcriber)
-            .environmentObject(HistoryManager()).environmentObject(AppUpdater()).frame(width: 620, height: 560))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+        let updater = AppUpdater()
+        try preview(SettingsView().environmentObject(transcriber).environmentObject(history)
+            .environmentObject(updater), width: 620, height: 560, path: destination)
+
+        guard let prefix = ProcessInfo.processInfo.environment["WORKSPACE_PREVIEW"] else { return }
+        let sample = "We walked down to the harbour before sunrise. The ferry was still there, but the fog had lifted."
+        let entry = HistoryEntry(id: UUID(), fileName: "Interview with Marina.m4a",
+            text: Array(repeating: sample, count: 6).joined(separator: "\n\n"),
+            words: [TimedWord(w: "harbour", start: 2, end: 3, conf: 0.6)],
+            frameSec: 0.08, date: Date(), audioDuration: 186, languageName: "English")
+        history.entries = [entry]
+        UserDefaults.standard.register(defaults: ["hasCompletedTutorialV1": true])
+        let content = ContentView().environmentObject(transcriber).environmentObject(history)
+            .environmentObject(updater).environmentObject(InterfaceZoomController())
+        try preview(content, width: 950, height: 600, path: prefix + "home.png")
+        let recorder = AudioRecorder()
+        let mic = MicDevice(id: 1, name: "External USB Audio Interface with a very long name")
+        recorder.availableMics = [mic]
+        recorder.selectedMic = mic
+        let input = InputWorkspace(recorder: recorder, isReady: true, isTranscribing: false,
+            isBatchRunning: false, elapsedTime: 0, onChooseFile: {}, onToggleRecording: {},
+            onStopRecording: {}, onDiscardRecording: {}, onDropFiles: { _ in }, onDropError: { _ in })
+        try preview(input.padding(20), width: 544, height: 290, path: prefix + "small.png", dark: true)
+        try preview(input.environment(\.interfaceZoom, 1.4).padding(.horizontal, 28),
+                    width: 440, height: 340, path: prefix + "zoom.png")
+        XCTAssertTrue(transcriber.cliReady)
+        try preview(AnalyticsSettingsView().environmentObject(history), width: 530, height: 490, path: prefix + "activity.png")
+        let doc = TranscriptDocument(entry: entry, history: history, onCopy: { _ in }, onSave: { _, _, _ in })
+        try preview(doc, width: 560, height: 515, path: prefix + "doc.png")
+        try preview(doc, width: 850, height: 540, path: prefix + "wide.png", dark: true)
+        try preview(TutorialQueuePreview().padding(20), width: 520, height: 450, path: prefix + "queue.png")
+    }
+
+    @MainActor private func preview(_ view: some View, width: CGFloat, height: CGFloat, path: String, dark: Bool = false) throws {
+        let host = NSHostingView(rootView: view.frame(width: width, height: height)
+            .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, dark ? .dark : .light))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         host.displayIfNeeded()
         let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
-        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: destination))
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
     }
 
     func testUnavailableConfidenceSurvivesPersistenceWithoutFlaggingWords() throws {
@@ -39,6 +78,11 @@ final class EngineLabTests: XCTestCase {
         await app.setBetaEnabled(true)
         await app.selectEngine(.fluid)
         XCTAssertEqual(Transcriber(defaults: defaults).engine, .fluid)
+        app.recordingActive = true
+        await app.selectEngine(.gguf)
+        XCTAssertEqual(app.engine, .fluid)
+        XCTAssertEqual(app.engine.language(for: "it"), .auto)
+        app.recordingActive = false
         app.batchActive = true
         await app.setBetaEnabled(false)
         XCTAssertTrue(app.betaEnabled)

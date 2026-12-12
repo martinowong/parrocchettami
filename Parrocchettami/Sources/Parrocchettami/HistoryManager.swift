@@ -116,16 +116,14 @@ struct HistoryEntry: Identifiable, Codable {
     }
 
     static func suggestedTitle(from text: String, fallback: String) -> String {
-        let words = text
-            .replacingOccurrences(of: "\n", with: " ")
-            .split(whereSeparator: { $0.isWhitespace })
+        let words = text.split(maxSplits: 8, whereSeparator: \.isWhitespace)
         guard !words.isEmpty else { return fallback }
         let title = words.prefix(8).joined(separator: " ")
         return words.count > 8 ? "\(title)…" : title
     }
 
     private static func preview(in text: String) -> String {
-        let flattened = text
+        let flattened = text.drop(while: \.isWhitespace).prefix(73)
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard flattened.count > 72 else { return flattened }
@@ -144,6 +142,7 @@ class HistoryManager: ObservableObject {
     @Published var entries: [HistoryEntry] = []
     @Published private(set) var lastError: String?
 
+    private var loadFailed = false
     private let storageURL: URL
     private var retentionLimit: Int
 
@@ -264,19 +263,22 @@ class HistoryManager: ObservableObject {
     }
 
     private func load() {
-        guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
-
         do {
             let data = try Data(contentsOf: storageURL)
             entries = try JSONDecoder().decode([HistoryEntry].self, from: data)
             trimToRetentionLimit()
             lastError = nil
+        } catch CocoaError.fileReadNoSuchFile {
+            return
         } catch {
+            loadFailed = true
             lastError = "Cannot load transcription history: \(error.localizedDescription)"
         }
     }
 
     private func save() {
+        // Never replace an unreadable library with a partially populated session.
+        guard !loadFailed else { return }
         do {
             try FileManager.default.createDirectory(
                 at: storageURL.deletingLastPathComponent(),

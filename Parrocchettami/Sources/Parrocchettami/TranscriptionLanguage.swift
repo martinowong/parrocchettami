@@ -6,8 +6,9 @@ struct TranscriptionLanguage: Identifiable, Hashable {
 
     var id: String { code }
 
+    static let auto = TranscriptionLanguage(code: "", name: "Auto-detect")
     static let supported: [TranscriptionLanguage] = [
-        TranscriptionLanguage(code: "", name: "Auto-detect"),
+        .auto,
         TranscriptionLanguage(code: "en", name: "English"),
         TranscriptionLanguage(code: "fr", name: "French"),
         TranscriptionLanguage(code: "de", name: "German"),

@@ -19,6 +19,17 @@ final class BatchTranscriptionQueueTests: XCTestCase {
         super.tearDown()
     }
 
+    func testEngineChangeRepairsOnlyUnsupportedWaitingFiles() throws {
+        let queue = BatchTranscriptionQueue(defaults: defaults, persistenceKey: "queue")
+        queue.enqueue([try temporaryAudio(named: "one.wav")], languageCode: "it", languageName: "Italian")
+        queue.enqueue([try temporaryAudio(named: "two.wav")], languageCode: "sv", languageName: "Swedish")
+        queue.useAutoDetectForUnsupportedLanguages(in: .cohere)
+        XCTAssertEqual(queue.jobs.map(\.languageCode), ["it", ""])
+        let restored = BatchTranscriptionQueue(defaults: defaults, persistenceKey: "queue")
+        XCTAssertEqual(restored.jobs.map(\.languageCode), ["it", ""])
+        XCTAssertTrue(restored.jobs.allSatisfy { $0.isCompatible(with: TranscriptionEngine.cohere.languages) })
+    }
+
     func testEnqueueStagesInInputOrderWithoutStarting() throws {
         let first = try temporaryAudio(named: "first.wav")
         let second = try temporaryAudio(named: "second.wav")

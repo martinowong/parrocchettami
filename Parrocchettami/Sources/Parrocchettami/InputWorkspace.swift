@@ -1,6 +1,15 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum AudioFileType {
+    private static let extensions = ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aif", "aiff", "aac"]
+    static let contentTypes = Array(Set(extensions.compactMap { UTType(filenameExtension: $0) }))
+
+    static func supports(_ url: URL) -> Bool {
+        extensions.contains(url.pathExtension.lowercased())
+    }
+}
+
 struct InputWorkspace: View {
     @Environment(\.interfaceZoom) private var interfaceZoom
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -21,108 +30,111 @@ struct InputWorkspace: View {
     @State private var isDropTargeted = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            sourceActions
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var sourceActions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
-                fileDropTarget
-                recordingAction
-            }
-            .overlay {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.10))
-                    .frame(width: 1)
-                    .frame(maxHeight: .infinity)
-                    .allowsHitTesting(false)
-            }
-
-            VStack(spacing: 0) {
-                fileDropTarget
-                Divider()
-                recordingAction
-            }
-        }
-        .frame(minHeight: 250 * interfaceZoom)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private var fileDropTarget: some View {
-        Button(action: onChooseFile) {
-            SourceActionTile(tint: .blue,
-                             symbol: isDropTargeted ? "arrow.down.doc.fill" : "waveform.badge.plus",
-                             title: isDropTargeted ? "Drop to transcribe" : "Choose audio files",
-                             subtitle: isDropTargeted ? "Release to add them" : "or drag and drop them here",
-                             detail: isDropTargeted ? nil : "Select one file or create a queue") {
-                Label("Drop audio here", systemImage: "arrow.down.doc")
-                    .lineLimit(1)
-                Spacer(minLength: 12)
-                ShortcutHint("⌘O", tint: .blue)
-            }
-        }
-        .buttonStyle(SourceActionButtonStyle(tint: .blue, isEmphasized: isDropTargeted))
-        .frame(maxWidth: .infinity, minHeight: 250 * interfaceZoom)
-        .keyboardShortcut("o", modifiers: .command)
-        .disabled(
-            recorder.isRecording || recorder.isFinishingRecording || !isReady
-                || (isTranscribing && !isBatchRunning)
-        )
-        .help("Choose audio to transcribe (⌘O)")
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleDrop(providers)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Choose audio files")
-        .accessibilityHint("Choose one or more files, or drag audio into this area.")
-        .tutorialTarget(.input)
-    }
-
-    private var recordingAction: some View {
         Group {
             if recorder.isFinishingRecording {
                 finishingRecordingCard
             } else if recorder.isRecording {
                 recordingCard
             } else {
-                idleRecordingAction
+                GroupBox {
+                    VStack(spacing: 0) {
+                        fileDropTarget
+                        Divider().padding(.leading, 28 + 32 * interfaceZoom)
+                        microphoneTarget
+                    }
+                }
+                .tutorialTarget(.input)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 250 * interfaceZoom)
+        .frame(minHeight: recorder.isRecording || recorder.isFinishingRecording ? 194 * interfaceZoom : 0)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if !recorder.isRecording { recorder.refreshMics() }
+        }
     }
 
-    private var idleRecordingAction: some View {
-        SourceActionTile(
-            tint: .red,
-            symbol: "mic.fill",
-            title: "Record from microphone",
-            subtitle: "Capture a new recording"
+    private var fileDropTarget: some View {
+        let canImport = isReady && (!isTranscribing || isBatchRunning)
+        let targeted = isDropTargeted && canImport
+        return sourceRow(
+            symbol: targeted ? "arrow.down.doc.fill" : "folder.fill",
+            tint: .accentColor,
+            title: targeted ? "Release to Import" : "Audio Files",
+            buttonTitle: isBatchRunning ? "Add Files…" : "Choose Files…",
+            enabled: canImport, rowAction: canImport ? onChooseFile : nil, action: onChooseFile
         ) {
-            HStack(spacing: 12) {
-                microphonePicker
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            Text(isBatchRunning ? "Drop files to queue" : "Drop audio here")
+                .foregroundStyle(.secondary)
+                .allowsHitTesting(false)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.accentColor.opacity(targeted ? 0.1 : 0))
+                .strokeBorder(Color.accentColor.opacity(targeted ? 1 : 0), lineWidth: 2)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: targeted)
+        }
+        .contentShape(Rectangle())
+        .help("Choose one or more audio files (⌘O)")
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
+    }
 
-                Button(action: onToggleRecording) {
-                    Label("Record", systemImage: "record.circle")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .fixedSize()
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(!isReady || isTranscribing || recorder.isFinishingRecording)
-                .help("Start recording (⌘R)")
-                .accessibilityHint("Starts recording from the selected microphone.")
+    private var microphoneTarget: some View {
+        sourceRow(
+            symbol: "mic.fill", tint: .red, title: "Microphone", buttonTitle: "Record",
+            enabled: isReady && !isTranscribing && !isBatchRunning && recorder.selectedMic != nil,
+            action: onToggleRecording
+        ) {
+            if isBatchRunning {
+                Text("Available after the queue finishes")
+                    .foregroundStyle(.secondary)
+            } else {
+                microphonePicker
             }
         }
-        .background(Color.clear)
+        .help("Start recording (⌘R)")
+    }
+
+    private func sourceRow(
+        symbol: String, tint: Color, title: String, buttonTitle: String,
+        enabled: Bool, rowAction: (() -> Void)? = nil, action: @escaping () -> Void,
+        @ViewBuilder detail: () -> some View
+    ) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(.system(size: 26 * interfaceZoom))
+                .foregroundStyle(tint.gradient)
+                .frame(width: 32 * interfaceZoom)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2 * interfaceZoom) {
+                Text(title)
+                    .font(.system(size: 14 * interfaceZoom, weight: .semibold))
+                    .allowsHitTesting(false)
+                detail()
+                    .font(.system(size: 12 * interfaceZoom))
+                    .frame(minHeight: 20 * interfaceZoom, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: action) {
+                Text(buttonTitle)
+                    .frame(minWidth: 94)
+            }
+            .controlSize(.large)
+            .modifier(AdaptiveGlassButtonStyle())
+            .fixedSize()
+            .disabled(!enabled)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14 * interfaceZoom)
+        .background {
+            if let rowAction {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: rowAction)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     private var recordingCard: some View {
@@ -150,12 +162,12 @@ struct InputWorkspace: View {
             HStack(spacing: 8) {
                 Button(recorder.isPaused ? "Resume" : "Pause", action: onToggleRecording)
                     .buttonStyle(.bordered)
-                    .keyboardShortcut("r", modifiers: .command)
+                    .help("Pause or resume recording (⌘R)")
 
                 Button("Finish", action: onStopRecording)
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
-                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Finish and transcribe (⌘↩)")
 
                 Button("Discard", action: onDiscardRecording)
                     .buttonStyle(.borderless)
@@ -209,7 +221,11 @@ struct InputWorkspace: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(minWidth: 120, maxWidth: 170)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .padding(.leading, -3)
+            .frame(maxWidth: 260 * interfaceZoom, alignment: .leading)
+            .help(recorder.selectedMic?.name ?? "Select microphone")
             .accessibilityLabel("Microphone")
         }
     }
@@ -259,8 +275,7 @@ private final class DropAccumulator: @unchecked Sendable {
         if let error, firstError == nil {
             firstError = "A dropped file could not be opened: \(error.localizedDescription)"
         } else if let url = Self.url(from: item) {
-            let supported = ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aiff", "aac"]
-            if supported.contains(url.pathExtension.lowercased()) {
+            if AudioFileType.supports(url) {
                 urls[index] = url
             } else if firstError == nil {
                 firstError = "“\(url.lastPathComponent)” is not a supported audio file."
@@ -282,121 +297,6 @@ private final class DropAccumulator: @unchecked Sendable {
         if let url = item as? URL { return url }
         if let url = item as? NSURL { return url as URL }
         return nil
-    }
-}
-
-private struct SourceIcon: View {
-    @Environment(\.interfaceZoom) private var interfaceZoom
-
-    let symbol: String
-    let color: Color
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 24 * interfaceZoom, weight: .semibold))
-            .foregroundStyle(color)
-            .frame(width: 58 * interfaceZoom, height: 58 * interfaceZoom)
-            .background(.regularMaterial, in: Circle())
-            .background(color.opacity(0.10), in: Circle())
-            .overlay(Circle().stroke(color.opacity(0.16), lineWidth: 1))
-    }
-}
-
-private struct SourceActionTile<Footer: View>: View {
-    @Environment(\.interfaceZoom) private var interfaceZoom
-
-    let tint: Color
-    let symbol: String
-    let title: String
-    let subtitle: String
-    let detail: String?
-    @ViewBuilder let footer: () -> Footer
-
-    init(tint: Color,
-         symbol: String,
-         title: String,
-         subtitle: String,
-         detail: String? = nil,
-         @ViewBuilder footer: @escaping () -> Footer) {
-        self.tint = tint
-        self.symbol = symbol
-        self.title = title
-        self.subtitle = subtitle
-        self.detail = detail
-        self.footer = footer
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 11) {
-                Spacer(minLength: 20)
-
-                SourceIcon(symbol: symbol, color: tint)
-
-                Text(title)
-                    .font(.system(size: 15 * interfaceZoom, weight: .semibold))
-
-                Text(subtitle)
-                    .font(.system(size: 13 * interfaceZoom))
-                    .foregroundStyle(.secondary)
-
-                if let detail {
-                    Text(detail)
-                        .font(.system(size: 11 * interfaceZoom))
-                        .foregroundStyle(.tertiary)
-                }
-
-                Spacer(minLength: 22)
-            }
-            .padding(.horizontal, 24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Divider()
-                .overlay(Color.primary.opacity(0.06))
-
-            HStack(spacing: 10, content: footer)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 22)
-                .padding(.vertical, 17)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-private struct ShortcutHint: View {
-    let key: String
-    let tint: Color
-
-    init(_ key: String, tint: Color) {
-        self.key = key
-        self.tint = tint
-    }
-
-    var body: some View {
-        Text(key)
-            .font(.system(.callout, design: .rounded).weight(.medium))
-            .foregroundStyle(tint)
-            .fixedSize()
-            .accessibilityLabel("Keyboard shortcut \(key)")
-    }
-}
-
-private struct SourceActionButtonStyle: ButtonStyle {
-    let tint: Color
-    let isEmphasized: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(tint.opacity(isEmphasized ? 0.10 : (configuration.isPressed ? 0.055 : 0.025)))
-            .overlay {
-                if isEmphasized {
-                    Rectangle()
-                        .stroke(tint.opacity(0.65), lineWidth: 2)
-                }
-            }
-            .brightness(configuration.isPressed ? -0.012 : 0)
-            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
     }
 }
 

@@ -7,7 +7,7 @@ setup:
 	bash $(PROJECT_DIR)/setup.sh
 
 build:
-	cd $(APP_DIR) && swift build
+	bash "$(PROJECT_DIR)/scripts/build-macos.sh"
 
 run:
 	bash "$(PROJECT_DIR)/run.sh"

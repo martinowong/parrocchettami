@@ -1,8 +1,6 @@
 import SwiftUI
 
 struct BatchQueueView: View {
-    @Environment(\.interfaceZoom) private var interfaceZoom
-
     let engineName: String
     let engineReady: Bool
     let jobs: [BatchTranscriptionJob]
@@ -16,6 +14,7 @@ struct BatchQueueView: View {
     let canShowExport: Bool
     let onAddFiles: () -> Void
     let onStart: () -> Void
+    let onResolveLanguages: () -> Void
     let onPauseAfterCurrent: () -> Void
     let onCancel: (UUID) -> Void
     let onRetry: (UUID) -> Void
@@ -35,6 +34,10 @@ struct BatchQueueView: View {
     private var processedCount: Int { jobs.count(where: { $0.status.isTerminal }) }
     private var waitingJobs: [BatchTranscriptionJob] { jobs.filter { $0.status == .waiting } }
 
+    private var incompatibleCount: Int {
+        jobs.count { $0.status == .waiting && !$0.isCompatible(with: languages) }
+    }
+
     private var processedProgress: Double {
         guard !jobs.isEmpty else { return 0 }
         let activeFraction = jobs.contains(where: { $0.id == activeJobID && $0.status == .transcribing }) ? (activeProgress ?? 0) : 0
@@ -44,35 +47,31 @@ struct BatchQueueView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+                .tutorialTarget(.queue)
             Divider()
             jobList
             Divider()
             footer
         }
-        .frame(maxWidth: 900, maxHeight: 720)
+        .frame(maxWidth: 900, maxHeight: .infinity)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.10)) }
-        .padding(32)
+        .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .tutorialTarget(.queue)
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: headerSymbol)
-                    .font(.system(size: 20 * interfaceZoom, weight: .semibold))
-                    .foregroundStyle(headerColor)
-                    .frame(width: 42, height: 42)
-                    .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(headerTitle).font(.title2.weight(.semibold))
-                    Text(summaryText).font(.callout).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    queueTitle
+                    Spacer()
+                    queueActions
                 }
-                Spacer()
-                Button("Add Audio…", action: onAddFiles).buttonStyle(.bordered)
-                primaryButton
+                VStack(alignment: .leading, spacing: 12) {
+                    queueTitle
+                    queueActions
+                }
             }
 
             if !engineReady && !isRunning {
@@ -81,10 +80,23 @@ struct BatchQueueView: View {
                     SettingsLink { Text("Engine Settings…") }
                 }.font(.callout)
             }
-            ProgressView(value: processedProgress)
-                .progressViewStyle(.linear)
-                .accessibilityLabel("Queue progress")
-                .accessibilityValue("\(processedCount) of \(jobs.count) processed")
+            if incompatibleCount > 0 {
+                HStack {
+                    Label(incompatibleCount == 1 ? "One file needs a different language." : "\(incompatibleCount) files need a different language.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Use Auto-detect", action: onResolveLanguages)
+                        .help("Only changes files with unsupported languages.")
+                }
+                .font(.callout)
+            }
+
+            if isRunning || (processedCount > 0 && !waitingJobs.isEmpty) {
+                ProgressView(value: processedProgress)
+                    .progressViewStyle(.linear)
+                    .accessibilityLabel("Queue progress")
+                    .accessibilityValue("\(processedCount) of \(jobs.count) processed")
+            }
 
             if let notice {
                 HStack(spacing: 8) {
@@ -101,17 +113,33 @@ struct BatchQueueView: View {
         .padding(20)
     }
 
+    private var queueTitle: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(headerTitle).font(.title2.weight(.semibold))
+            Text(summaryText).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private var queueActions: some View {
+        HStack(spacing: 10) {
+            Button("Add Audio…", action: onAddFiles)
+            primaryButton
+        }
+        .fixedSize()
+    }
+
     @ViewBuilder private var primaryButton: some View {
         if isRunning, !isPaused {
             Button("Pause After Current", action: onPauseAfterCurrent).buttonStyle(.bordered)
         } else if !isRunning, !waitingJobs.isEmpty {
             Button(isPaused ? "Resume Queue" : "Start Queue", action: onStart)
                 .buttonStyle(.borderedProminent)
-                .disabled(!engineReady)
+                .disabled(!engineReady || incompatibleCount > 0)
         }
     }
 
     private var headerTitle: String {
+        if !isRunning && (!engineReady || incompatibleCount > 0) && !waitingJobs.isEmpty { return "Queue needs attention" }
         if isRunning && isPaused { return "Finishing current file" }
         if isRunning { return "Transcription queue" }
         if !waitingJobs.isEmpty { return isPaused ? "Queue paused" : "Ready to transcribe" }
@@ -119,24 +147,13 @@ struct BatchQueueView: View {
         return "Queue complete"
     }
 
-    private var headerSymbol: String {
-        if isRunning { return isPaused ? "pause.circle.fill" : "waveform.badge.mic" }
-        if failedCount + cancelledCount > 0 { return "exclamationmark.triangle.fill" }
-        if !waitingJobs.isEmpty { return "list.bullet.rectangle" }
-        return "checkmark.circle.fill"
-    }
-
-    private var headerColor: Color {
-        if failedCount + cancelledCount > 0 && waitingJobs.isEmpty && !isRunning { return .orange }
-        if !waitingJobs.isEmpty || isRunning { return .accentColor }
-        return .green
-    }
-
     private var summaryText: String {
-        let remaining = waitingJobs.count
-        var parts = ["\(processedCount) of \(jobs.count) processed", "\(completedCount) successful"]
-        if failedCount + cancelledCount > 0 { parts.append("\(failedCount + cancelledCount) need attention") }
-        if remaining > 0 { parts.append("\(remaining) remaining") }
+        var parts: [String] = []
+        if isRunning { parts.append("1 active") }
+        if !waitingJobs.isEmpty { parts.append("\(waitingJobs.count) waiting") }
+        if completedCount > 0 { parts.append("\(completedCount) completed") }
+        if failedCount > 0 { parts.append("\(failedCount) failed") }
+        if cancelledCount > 0 { parts.append("\(cancelledCount) cancelled") }
         return parts.joined(separator: " · ")
     }
 
@@ -168,22 +185,25 @@ struct BatchQueueView: View {
             }
             .padding(.vertical, 4)
         }
-        .frame(minHeight: 220)
+        .frame(minHeight: 88)
     }
 
     private var footer: some View {
         HStack(spacing: 10) {
-            Label(engineName, systemImage: "cpu").help("Files are transcribed one at a time using this engine.")
-                .font(.caption).foregroundStyle(.secondary)
-            Spacer()
+            if completedCount == 0 {
+                Label(engineName, systemImage: "cpu")
+                    .help("Files are transcribed one at a time using this engine.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
             if completedCount > 0 {
                 Button("Review Results", action: onReviewResults).buttonStyle(.borderless)
                 Button("Export All…", action: onExportAll).buttonStyle(.bordered)
             }
             if isRunning {
                 Button("Cancel Remaining", role: .destructive, action: onCancelRemaining).buttonStyle(.borderless)
-            } else {
-                Button("Clear Finished", action: onClearFinished).buttonStyle(.borderless).disabled(processedCount == 0)
+            } else if processedCount > 0 {
+                Button("Clear Finished", action: onClearFinished).buttonStyle(.borderless)
             }
         }
         .padding(.horizontal, 20).padding(.vertical, 13)
@@ -214,7 +234,9 @@ private struct BatchQueueRow: View {
                 HStack(spacing: 6) {
                     Text(statusLabel)
                     if let duration = job.audioDuration { Text("·"); Text(Self.durationText(duration)) }
-                    Text("·"); Text(job.languageName)
+                    Text("·")
+                    Text(job.languageName)
+                        .foregroundStyle(job.status == .waiting && !job.isCompatible(with: languages) ? Color.orange : statusColor)
                 }
                 .font(.caption).foregroundStyle(statusColor)
                 if isActive, let progress { ProgressView(value: progress).frame(maxWidth: 320) }
@@ -234,7 +256,12 @@ private struct BatchQueueRow: View {
 
     @ViewBuilder private var statusIcon: some View {
         switch job.status {
-        case .waiting: Image(systemName: "clock").foregroundStyle(.secondary)
+        case .waiting:
+            if job.isCompatible(with: languages) {
+                Image(systemName: "clock").foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityLabel("Unsupported language")
+            }
         case .transcribing: ProgressView().controlSize(.small)
         case .completed: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)

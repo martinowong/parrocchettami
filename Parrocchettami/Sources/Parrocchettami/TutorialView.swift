@@ -13,8 +13,8 @@ enum TutorialStep: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .splash: "Meet Parrocchettami"
-        case .input: "Add one file—or a batch"
-        case .processing: "Keep work moving"
+        case .input: "Drop audio or record"
+        case .processing: "Start the queue"
         case .review: "Catch uncertain words"
         case .finish: "Finish in your format"
         }
@@ -25,13 +25,13 @@ enum TutorialStep: Int, CaseIterable, Identifiable {
         case .splash:
             "Fast, private transcription that stays on your Mac."
         case .input:
-            "Choose audio or drag it here. Select several files to build a queue."
+            "Drop a file to transcribe it, choose several to build a queue, or pick a microphone and press Record."
         case .processing:
-            "The queue runs one file at a time. You can keep reviewing History while it works."
+            "Set a language for each file, then choose Start Queue. You can read other transcripts while it runs."
         case .review:
-            "This preview shows how Review reveals low-confidence words before you edit them."
+            "Choose Review to jump between highlighted words. Use the pencil to correct them."
         case .finish:
-            "Choose the format you need and export. Every transcript is also saved in History."
+            "Pick a format, then choose Export to save a file. You can reopen transcripts from the sidebar."
         }
     }
 
@@ -433,7 +433,7 @@ struct TutorialView: View {
             proposed = CGPoint(x: frame.maxX + gap + width / 2, y: frame.midY)
         } else if (step == .review || step == .finish), fitsLeft {
             proposed = CGPoint(x: frame.minX - gap - width / 2, y: frame.midY)
-        } else if fitsBelow {
+        } else if fitsBelow || step == .input || step == .processing {
             proposed = CGPoint(x: frame.midX, y: frame.maxY + gap + height / 2)
         } else {
             proposed = CGPoint(x: frame.midX, y: frame.minY - gap - height / 2)

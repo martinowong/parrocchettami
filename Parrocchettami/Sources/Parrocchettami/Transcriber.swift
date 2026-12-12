@@ -7,7 +7,6 @@ class Transcriber: ObservableObject {
     @Published var isTranscribing = false
     @Published var transcriptionPhase: TranscriptionPhase = .idle
     @Published var transcriptionProgress: Double?
-    @Published var transcriptionResult: TranscriptionResult?
     @Published var cliError: String?
     @Published var debugLog: String = ""
     @Published var parakeetVersion: String = "Unknown"
@@ -16,6 +15,8 @@ class Transcriber: ObservableObject {
     @Published private(set) var betaEnabled: Bool
     @Published private(set) var engine: TranscriptionEngine
     @Published var batchActive = false
+    @Published var recordingActive = false
+    var engineLocked: Bool { isInstalling || isTranscribing || batchActive || recordingActive }
     @Published private(set) var isInstalling = false
     private let setupRunner = ProcessRunner()
     let helperDirectory: URL?
@@ -27,7 +28,7 @@ class Transcriber: ObservableObject {
         self.helperDirectory = helperDirectory
     }
     @MainActor func installSelectedModel() async {
-        guard betaEnabled, !isInstalling, !isTranscribing, !batchActive, engine != .gguf, let helperDirectory else { return }
+        guard betaEnabled, !engineLocked, engine != .gguf, let helperDirectory else { return }
         isInstalling = true
         defer { isInstalling = false }
         setupRunner.beginCancellationScope()
@@ -44,14 +45,14 @@ class Transcriber: ObservableObject {
     @MainActor private var validationID = UUID()
 
     @MainActor func setBetaEnabled(_ enabled: Bool) async {
-        guard betaEnabled != enabled, !isInstalling, !isTranscribing, !batchActive else { return }
+        guard betaEnabled != enabled, !engineLocked else { return }
         betaEnabled = enabled
         defaults.set(enabled, forKey: "betaTranscriptionEngines")
         if !enabled { await selectEngine(.gguf) }
     }
 
     @MainActor func selectEngine(_ value: TranscriptionEngine) async {
-        guard !isInstalling, !isTranscribing, !batchActive else { return }
+        guard !engineLocked else { return }
         guard betaEnabled || value == .gguf else { return }
         engine = value
         defaults.set(value.rawValue, forKey: "speechEngine")
@@ -154,8 +155,9 @@ class Transcriber: ObservableObject {
                 ? (isValid ? "FOUND" : "FOUND but checksum failed")
                 : "not found"
             log += "  \(path) → \(status)\n"
-            if isValid && modelPath == nil {
+            if isValid {
                 modelPath = path
+                break
             }
         }
         if modelPath == nil {
@@ -454,7 +456,6 @@ enum ParakeetOutputDecoder {
     }
 
     static func decode(_ output: ProcessOutput) throws -> (result: TranscriptionResult, debugLog: String) {
-        let raw = output.text
         let sanitized = sanitizeJSONOutput(output.stdoutText)
 
         let candidates = jsonObjects(in: sanitized)
@@ -462,10 +463,8 @@ enum ParakeetOutputDecoder {
         let detail = """
         Exit code: \(output.terminationStatus)
         JSON candidates found: \(candidates.count)
-        --- RAW FIRST 500 CHARS ---
-        \(String(raw.prefix(500)))
-        --- RAW LAST 500 CHARS ---
-        \(String(raw.suffix(500)))
+        Standard output: \(output.stdoutData.count) bytes
+        Diagnostics: \(output.stderrData.count) bytes
         """
 
         if output.terminationStatus != 0 {
@@ -473,7 +472,6 @@ enum ParakeetOutputDecoder {
         }
 
         var lastJSONError: Error?
-        var lastCandidatePreview: String = ""
         for jsonObject in deduplicated(candidates) {
             guard let jsonData = jsonObject.data(using: .utf8) else { continue }
             do {
@@ -488,7 +486,6 @@ enum ParakeetOutputDecoder {
                 )
             } catch {
                 lastJSONError = error
-                lastCandidatePreview = String(jsonObject.prefix(200))
             }
         }
 
@@ -509,7 +506,7 @@ enum ParakeetOutputDecoder {
         if let lastJSONError,
            candidates.contains(where: { $0.contains("\"text\"") || $0.contains("\"words\"") }) {
             throw TranscriberError.processFailed(
-                "JSON parse failed: \(lastJSONError.localizedDescription)\nCandidate preview: \(lastCandidatePreview)\n\(detail)")
+                "JSON parse failed: \(lastJSONError.localizedDescription)\n\(detail)")
         }
 
         let plainOutput = sanitized.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -802,6 +799,30 @@ enum OutputFormat: String, CaseIterable, Codable {
     case rtf = "Rich Text"
     case timestamped = "Timestamped"
     case srt = "SRT"
+
+    var fileExtension: String {
+        switch self {
+        case .markdown: "md"
+        case .rtf: "rtf"
+        case .timestamped: "txt"
+        case .srt: "srt"
+        }
+    }
+
+    static func exportBase(for title: String) -> String {
+        let cleaned = title
+            .replacingOccurrences(of: "[/\\\\:\\p{C}]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".-")))
+        guard !cleaned.isEmpty else { return "transcription" }
+        let url = URL(fileURLWithPath: cleaned)
+        return AudioFileType.supports(url) ? url.deletingPathExtension().lastPathComponent : cleaned
+    }
+
+    func exportName(for title: String) -> String {
+        let base = Self.exportBase(for: title)
+        let suffix = "." + fileExtension
+        return base.lowercased().hasSuffix(suffix) ? base : base + suffix
+    }
 }
 
 extension TranscriptionResult {

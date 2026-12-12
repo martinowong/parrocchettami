@@ -30,6 +30,26 @@ final class HistoryEntryTests: XCTestCase {
         )
     }
 
+    func testUnreadableHistoryIsNotReplacedByNewWork() throws {
+        let url = temporaryHistoryURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let damaged = Data("[{".utf8)
+        try damaged.write(to: url)
+        let manager = HistoryManager(storageURL: url)
+        manager.add(from: .init(text: "New work", words: [], frameSec: 0.08), fileName: "Meeting")
+        XCTAssertNotNil(manager.lastError)
+        XCTAssertEqual(manager.entries.first?.text, "New work")
+        XCTAssertEqual(try Data(contentsOf: url), damaged)
+    }
+
+    func testExportUsesTitleAndReplacesOnlyAudioExtensions() {
+        XCTAssertEqual(OutputFormat.srt.exportName(for: "Episode 2.1.M4A"), "Episode 2.1.srt")
+        XCTAssertEqual(OutputFormat.rtf.exportName(for: "Interview / May"), "Interview - May.rtf")
+        XCTAssertEqual(OutputFormat.markdown.exportName(for: "Notes.md"), "Notes.md")
+        XCTAssertEqual(OutputFormat.timestamped.exportName(for: "..."), "transcription.txt")
+    }
+
     func testHistoryEntryCodableRoundTrip() throws {
         let entry = HistoryEntry(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,

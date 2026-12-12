@@ -179,17 +179,6 @@ struct TranscriptionProgressView: View {
         return "\(Int((progress * 100).rounded()))%"
     }
 
-    private var progressDetail: String? {
-        switch phase {
-        case .transcribingSection(let current, let total):
-            return "Section \(current) of \(total) · \(percentageText) complete"
-        case .transcribing where progress != nil:
-            return "\(percentageText) complete"
-        default:
-            return nil
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -210,6 +199,7 @@ struct TranscriptionProgressView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                         if !durationText.isEmpty {
                             Text("·")
                                 .foregroundStyle(.tertiary)
@@ -234,23 +224,14 @@ struct TranscriptionProgressView: View {
                 }
             }
 
-            if let progress {
-                LiveProgressTrack(progress: progress)
-                    .frame(height: 7)
-                    .accessibilityLabel("Transcription progress")
-                    .accessibilityValue("\(Int((progress * 100).rounded())) percent")
-            } else {
-                ProgressView()
-                    .progressViewStyle(.linear)
-                    .accessibilityLabel(phase.title)
-                    .accessibilityValue("In progress")
-            }
+            ProgressView(value: progress)
+                .progressViewStyle(.linear)
+                .accessibilityLabel("Transcription progress")
 
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 HStack(spacing: 8) {
-                    if let progressDetail {
-                        Text(progressDetail)
-                            .lineLimit(1)
+                    if progress != nil {
+                        Text(percentageText + " complete").monospacedDigit()
                     }
                     Spacer()
                     Text("Elapsed \(Self.compactDuration(context.date.timeIntervalSince(startedAt)))")
@@ -272,30 +253,5 @@ struct TranscriptionProgressView: View {
         let minutes = seconds / 60
         let remainder = seconds % 60
         return minutes > 0 ? "\(minutes)m \(remainder)s" : "\(remainder)s"
-    }
-}
-
-private struct LiveProgressTrack: View {
-    let progress: Double
-
-    private var normalizedProgress: Double {
-        min(max(progress, 0), 1)
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            let width = max(proxy.size.width, 1)
-
-            ZStack(alignment: .leading) {
-                Capsule(style: .continuous)
-                    .fill(Color.secondary.opacity(0.12))
-
-                Capsule(style: .continuous)
-                    .fill(Color.accentColor)
-                    .frame(width: max(width * normalizedProgress, normalizedProgress > 0 ? 7 : 0))
-                    .animation(.easeOut(duration: 0.24), value: normalizedProgress)
-            }
-            .clipShape(Capsule(style: .continuous))
-        }
     }
 }

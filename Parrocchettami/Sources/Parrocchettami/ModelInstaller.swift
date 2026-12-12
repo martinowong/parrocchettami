@@ -8,7 +8,7 @@ final class ModelInstaller: NSObject, ObservableObject {
     private static let validationCacheLock = NSLock()
     private static var validationCache: [String: CachedModelValidation] = [:]
 
-    @Published private(set) var isInstalled: Bool
+    @Published private(set) var isInstalled = false
     @Published private(set) var isDownloading = false
     @Published private(set) var progress = 0.0
     @Published private(set) var errorMessage: String?
@@ -26,15 +26,8 @@ final class ModelInstaller: NSObject, ObservableObject {
             .appendingPathComponent("download-resume-data")
     }
 
-    override init() {
-        isInstalled = false
-        super.init()
-        Task { @MainActor [weak self] in
-            let valid = await Task.detached { Self.modelFileIsValid(at: Self.installedModelURL) }.value
-            if valid { self?.isInstalled = true }
-        }
-    }
-
+    // Transcriber.locateCLI() validates installed models at startup. Only a
+    // completed download should trigger another check from the installer.
     static var installedModelURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return appSupport
@@ -47,6 +40,7 @@ final class ModelInstaller: NSObject, ObservableObject {
         guard !isDownloading else { return }
         errorMessage = nil
         progress = 0
+        isInstalled = false
         isDownloading = true
 
         let task: URLSessionDownloadTask

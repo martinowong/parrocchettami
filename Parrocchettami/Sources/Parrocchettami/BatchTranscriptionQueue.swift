@@ -19,10 +19,14 @@ struct BatchTranscriptionJob: Identifiable, Equatable {
     let id: UUID
     let sourceURL: URL
     let displayName: String
-    let languageCode: String
-    let languageName: String
+    var languageCode: String
+    var languageName: String
     var audioDuration: TimeInterval?
     var status: Status
+
+    func isCompatible(with languages: [TranscriptionLanguage]) -> Bool {
+        languages.contains { $0.code == languageCode }
+    }
 
     init(
         id: UUID = UUID(),
@@ -53,6 +57,7 @@ final class BatchTranscriptionQueue: ObservableObject {
     private var onStop: (() -> Void)?
     private var runnerTask: Task<Void, Never>?
     private var completedResults: [UUID: TranscriptionResult] = [:]
+    private var bookmarks: [UUID: Data] = [:]
     private let defaults: UserDefaults
     private let persistenceKey: String
 
@@ -125,6 +130,7 @@ final class BatchTranscriptionQueue: ObservableObject {
         onComplete: @escaping @MainActor (BatchTranscriptionJob, TranscriptionResult) -> UUID
     ) {
         guard !isRunning, jobs.contains(where: { $0.status == .waiting }) else { return }
+        guard jobs.allSatisfy({ $0.status != .waiting || $0.isCompatible(with: transcriber.engine.languages) }) else { return }
         transcriber.batchActive = true
         onStop = { transcriber.batchActive = false }
         start(
@@ -156,16 +162,17 @@ final class BatchTranscriptionQueue: ObservableObject {
     func updateLanguage(code: String, name: String, for jobID: UUID) {
         guard let index = jobs.firstIndex(where: { $0.id == jobID }),
               jobs[index].status == .waiting else { return }
-        let existing = jobs[index]
-        jobs[index] = BatchTranscriptionJob(
-            id: existing.id,
-            sourceURL: existing.sourceURL,
-            displayName: existing.displayName,
-            languageCode: code,
-            languageName: name,
-            audioDuration: existing.audioDuration,
-            status: existing.status
-        )
+        jobs[index].languageCode = code
+        jobs[index].languageName = name
+        persist()
+    }
+
+    func useAutoDetectForUnsupportedLanguages(in engine: TranscriptionEngine) {
+        let supported = Set(engine.languages.map(\.code))
+        for index in jobs.indices where jobs[index].status == .waiting && !supported.contains(jobs[index].languageCode) {
+            jobs[index].languageCode = TranscriptionLanguage.auto.code
+            jobs[index].languageName = TranscriptionLanguage.auto.name
+        }
         persist()
     }
 
@@ -272,7 +279,10 @@ final class BatchTranscriptionQueue: ObservableObject {
     }
 
     private func persist() {
-        let persistedJobs = jobs.compactMap(PersistedJob.init)
+        let persistedJobs = jobs.compactMap { PersistedJob($0, bookmark: bookmarks[$0.id]) }
+        bookmarks = Dictionary(uniqueKeysWithValues: persistedJobs.compactMap { job in
+            job.bookmarkData.map { (job.id, $0) }
+        })
         let data = try? JSONEncoder().encode(persistedJobs)
         defaults.set(data, forKey: persistenceKey)
     }
@@ -301,14 +311,14 @@ private struct PersistedJob: Codable {
     let status: SavedStatus
     let errorMessage: String?
 
-    init?(_ job: BatchTranscriptionJob) {
+    init?(_ job: BatchTranscriptionJob, bookmark: Data?) {
         if case .completed = job.status { return nil }
         id = job.id
-        bookmarkData = try? job.sourceURL.bookmarkData(
+        bookmarkData = bookmark ?? (try? job.sourceURL.bookmarkData(
             options: .withSecurityScope,
             includingResourceValuesForKeys: nil,
             relativeTo: nil
-        )
+        ))
         fallbackPath = job.sourceURL.path
         displayName = job.displayName
         languageCode = job.languageCode

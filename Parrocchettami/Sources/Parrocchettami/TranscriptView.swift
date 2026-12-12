@@ -18,6 +18,9 @@ struct TranscriptView: View {
     let onPersistEdits: (String, Data?) -> Void
     let onPresentationChange: (OutputFormat, Double) -> Void
     var tutorialStep: TutorialStep? = nil
+    var historySaveFailed = false
+    @State private var uncertainWords: [TimedWord] = []
+    @State private var confirmReset = false
 
     @State private var editedText: String = ""
     @State private var markdownDraft: String = ""
@@ -63,15 +66,16 @@ struct TranscriptView: View {
     }
 
     private var searchTargetText: String {
-        isEditableFormat ? displayText : formattedText
+        if isEditing { return editedText }
+        return String(renderedTranscript.characters)
     }
 
     private var searchMatchCount: Int {
-        TranscriptSearch.matchCount(in: searchTargetText, query: searchText)
+        searchNavigation.matchCount
     }
 
     private var lowConfidenceCount: Int {
-        ConfidenceReview.lowConfidenceWords(in: result.words).count
+        uncertainWords.count
     }
 
     private var confidenceReviewIsVisible: Bool {
@@ -79,28 +83,38 @@ struct TranscriptView: View {
     }
 
     private var currentConfidenceWord: TimedWord? {
-        let words = ConfidenceReview.lowConfidenceWords(in: result.words)
+        let words = uncertainWords
         guard words.indices.contains(currentConfidenceIssueIndex) else { return nil }
         return words[currentConfidenceIssueIndex]
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            documentControls
-                .padding(.horizontal, 30)
-                .padding(.top, 18)
-
-            if outputFormat == .timestamped || outputFormat == .srt {
-                phraseLengthControl
-                    .padding(.horizontal, 30)
-                    .padding(.top, 12)
+            VStack(spacing: 10) {
+                documentControlsContent
+                if outputFormat == .timestamped || outputFormat == .srt {
+                    phraseLengthControl
+                }
+                if isEditing || confidenceReviewIsVisible {
+                    documentContextTools
+                }
             }
-
+            .frame(maxWidth: 920)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            Divider()
             textArea
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
-        .focusedSceneValue(\.findInTranscriptAction, openSearch)
+        .focusedSceneValue(\.findInTranscriptAction, tutorialStep == nil ? openSearch : nil)
+        .confirmationDialog("Reset this transcript to the original text?", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Reset Transcript", role: .destructive, action: resetEdits)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes your edits and formatting.")
+        }
         .onExitCommand {
             if showSearch {
                 closeSearch()
@@ -109,6 +123,7 @@ struct TranscriptView: View {
             }
         }
         .onAppear {
+            uncertainWords = ConfidenceReview.lowConfidenceWords(in: result.words)
             markdownDraft = result.text
             richTextDraft = TranscriptDraftPreservation.richTextString(
                 from: initialRichTextData,
@@ -122,9 +137,9 @@ struct TranscriptView: View {
             )
             if richTextData == nil { richTextData = initialRichTextData }
             titleDraft = title
-            lastSavedText = editedText
+            lastSavedText = markdownDraft
             lastSavedRichTextData = richTextData
-            hasEdits = editedText != originalText || initialRichTextData != nil
+            hasEdits = markdownDraft != originalText || initialRichTextData != nil
             updateSearchNavigation()
             refreshRenderedTranscript()
         }
@@ -151,16 +166,17 @@ struct TranscriptView: View {
             guard old != new else { return }
             if outputFormat == .markdown {
                 markdownDraft = new
+                if richTextData == nil { richTextDraft = new }
             } else if outputFormat == .rtf {
                 richTextDraft = new
             }
-            hasEdits = new != originalText || richTextData != nil
+            hasEdits = markdownDraft != originalText || richTextData != nil
             scheduleAutosave()
             updateSearchNavigation()
             refreshRenderedTranscript()
         }
         .onChange(of: richTextData) { _, _ in
-            hasEdits = editedText != originalText || richTextData != nil
+            hasEdits = markdownDraft != originalText || richTextData != nil
             refreshRenderedTranscript()
         }
         .onChange(of: showConfidenceReview) { _, isShown in
@@ -178,13 +194,17 @@ struct TranscriptView: View {
         .onChange(of: outputFormat) { oldFormat, newFormat in
             resetForFormat(from: oldFormat, to: newFormat)
         }
-        .onChange(of: grouping) { _, newGrouping in
-            onPresentationChange(outputFormat, newGrouping)
+        .onChange(of: grouping) { _, _ in
             if !isEditableFormat {
                 updateSearchNavigation()
                 refreshRenderedTranscript()
             }
         }
+        .onChange(of: isEditing) { _, _ in
+            updateSearchNavigation(resetPosition: true)
+            refreshRenderedTranscript()
+        }
+        .onChange(of: tutorialStep) { _, _ in refreshRenderedTranscript() }
         .onDisappear {
             autosaveTask?.cancel()
             persistEditsIfNeeded()
@@ -255,12 +275,7 @@ struct TranscriptView: View {
                     documentHeader
                     Divider()
                         .padding(.top, 18)
-                        .padding(.bottom, (isEditing || confidenceReviewIsVisible) ? 12 : 22)
-
-                    if isEditing || confidenceReviewIsVisible {
-                        documentContextTools
-                            .padding(.bottom, 14)
-                    }
+                        .padding(.bottom, 20)
 
                     Group {
                         if isEditableFormat && isEditing {
@@ -295,17 +310,12 @@ struct TranscriptView: View {
                     }
                     .textSelection(.enabled)
                 }
-                .padding(24)
-                .frame(maxWidth: 860, alignment: .leading)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(Color.primary.opacity(0.11), lineWidth: 1)
-                }
-                .padding(.horizontal, 30)
-                .padding(.vertical, 20)
+                .frame(maxWidth: 760, alignment: .leading)
+                .padding(.horizontal, 32)
+                .padding(.vertical, 26)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
+            .background(Color(nsColor: .textBackgroundColor))
             .onChange(of: readOnlyScrollTargetID) { _, targetID in
                 guard !isEditing, let targetID else { return }
                 DispatchQueue.main.async {
@@ -313,22 +323,16 @@ struct TranscriptView: View {
                 }
             }
         }
-        .frame(minHeight: 320, maxHeight: .infinity)
+        .frame(minHeight: 140, maxHeight: .infinity)
     }
 
     private var documentHeader: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: outputFormat == .srt ? "captions.bubble" : "text.quote")
-                .font(.system(size: 18 * interfaceZoom, weight: .semibold))
-                .foregroundStyle(.tint)
-                .frame(width: 34 * interfaceZoom, height: 34 * interfaceZoom)
-                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
             VStack(alignment: .leading, spacing: 3) {
                 if isRenamingTitle {
                     TextField("Transcript title", text: $titleDraft)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 13 * interfaceZoom, weight: .semibold))
+                        .font(.system(size: 20 * interfaceZoom, weight: .semibold))
                         .focused($isTitleFocused)
                         .onSubmit(completeTitleRename)
                         .onExitCommand(perform: cancelTitleRename)
@@ -336,7 +340,7 @@ struct TranscriptView: View {
                 } else {
                     Button(action: beginTitleRename) {
                         Text(title.isEmpty ? "Transcript" : title)
-                            .font(.system(size: 13 * interfaceZoom, weight: .semibold))
+                            .font(.system(size: 20 * interfaceZoom, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -348,13 +352,11 @@ struct TranscriptView: View {
 
             Spacer()
 
-            if hasEdits {
+            if hasEdits && !historySaveFailed {
                 Label(isSaving ? "Saving…" : "Saved", systemImage: isSaving ? "arrow.triangle.2.circlepath" : "checkmark.circle")
-                    .font(.system(size: 11 * interfaceZoom, weight: .medium))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(.quaternary.opacity(0.7), in: Capsule())
+                    .fixedSize()
             }
         }
     }
@@ -378,8 +380,7 @@ struct TranscriptView: View {
             metadataSeparator
             Text(languageName)
 
-            metadataSeparator
-            Text(outputFormat.rawValue)
+
         }
         .font(.system(size: 11 * interfaceZoom))
         .foregroundStyle(.secondary)
@@ -523,13 +524,7 @@ struct TranscriptView: View {
     private func highlightedTranscript(_ text: String) -> AttributedString {
         var attributed: AttributedString
         if outputFormat == .markdown {
-            attributed = (try? AttributedString(
-                markdown: text,
-                options: .init(
-                    interpretedSyntax: .full,
-                    failurePolicy: .returnPartiallyParsedIfPossible
-                )
-            )) ?? AttributedString(text)
+            attributed = MarkdownFormatting.render(text)
         } else if outputFormat == .rtf,
                   let data = richTextData ?? initialRichTextData,
                   let richText = NSAttributedString(rtf: data, documentAttributes: nil),
@@ -553,26 +548,13 @@ struct TranscriptView: View {
         return attributed
     }
 
-    @ViewBuilder
-    private var documentControls: some View {
-        if #available(macOS 26.0, *) {
-            documentControlsContent
-        } else {
-            documentControlsContent
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.primary.opacity(0.10), lineWidth: 1)
-                }
-                .shadow(color: .black.opacity(0.07), radius: 12, y: 5)
-        }
-    }
-
     private var documentControlsContent: some View {
         VStack(spacing: 8) {
             ViewThatFits(in: .horizontal) {
-                wideDocumentToolbar
-                compactDocumentToolbar
+                documentToolbar(compact: false)
+                documentToolbar(compact: false).labelStyle(.iconOnly)
+                documentToolbar(compact: true)
+                documentToolbar(compact: true).labelStyle(.iconOnly)
             }
 
             if showSearch {
@@ -585,66 +567,25 @@ struct TranscriptView: View {
                 }
             }
         }
-        .padding(10 * interfaceZoom)
     }
 
-    private var wideDocumentToolbar: some View {
-        HStack(spacing: 8 * interfaceZoom) {
-            formatSelector
-                .layoutPriority(1)
-            exportButton
-
-            Spacer(minLength: 4 * interfaceZoom)
-
-            if lowConfidenceCount > 0 {
-                reviewButton
-            }
-
-            if isEditableFormat {
-                editButton
-            }
-
+    private func documentToolbar(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            if compact { formatMenu } else { formatSelector }
+            Spacer(minLength: 8)
+            if lowConfidenceCount > 0 { reviewButton }
+            if isEditableFormat { editButton }
             searchButton
-            copyButton
-        }
-    }
-
-    private var compactDocumentToolbar: some View {
-        HStack(spacing: 8 * interfaceZoom) {
-            formatMenu
-            exportButton
-
-            Spacer(minLength: 4 * interfaceZoom)
-
-            copyButton
-
-            Menu {
-                if isEditableFormat {
-                    Button(isEditing ? "Done Editing" : "Edit Transcript") {
-                        toggleEditing()
-                    }
-                }
-                Button("Find in Transcript…") {
-                    openSearch()
-                }
-                if lowConfidenceCount > 0 {
-                    Button(
-                        confidenceReviewIsVisible
-                            ? "Finish Confidence Review"
-                            : "Review \(lowConfidenceCount) Uncertain Words"
-                    ) {
-                        toggleConfidenceReview()
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .frame(width: 18 * interfaceZoom, height: 18 * interfaceZoom)
+            Divider().frame(height: 18)
+            if compact {
+                exportButton.labelStyle(.iconOnly)
+                copyButton.labelStyle(.iconOnly)
+            } else {
+                exportButton
+                copyButton
             }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-            .help("More transcript actions")
-            .accessibilityLabel("More transcript actions")
         }
+        .controlSize(.regular)
     }
 
     private var exportButton: some View {
@@ -657,6 +598,7 @@ struct TranscriptView: View {
         .buttonStyle(.bordered)
         .fixedSize()
         .help("Export in the selected format")
+        .keyboardShortcut("e", modifiers: [.command, .shift])
         .accessibilityHint("Exports the current transcript in the selected format.")
         .tutorialTarget(.export)
     }
@@ -682,6 +624,7 @@ struct TranscriptView: View {
         .buttonStyle(.bordered)
         .tint(confidenceReviewIsVisible ? .orange : .accentColor)
         .fixedSize()
+        .tutorialTarget(.confidence)
         .help("Review words below 72% confidence")
         .accessibilityLabel(
             confidenceReviewIsVisible
@@ -720,7 +663,7 @@ struct TranscriptView: View {
             .help("Undo edit")
             .accessibilityLabel("Undo transcript edit")
 
-            Button(action: resetEdits) {
+            Button { confirmReset = true } label: {
                 Image(systemName: "arrow.counterclockwise")
             }
             .modifier(AdaptiveGlassButtonStyle())
@@ -741,7 +684,7 @@ struct TranscriptView: View {
                     )
                     .font(.system(size: 12 * interfaceZoom, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .fixedSize()
+                    .lineLimit(1)
 
                     Spacer(minLength: 8 * interfaceZoom)
                     editingTools
@@ -835,13 +778,9 @@ struct TranscriptView: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        .controlSize(.large)
+        .controlSize(.regular)
         .font(.system(size: 13 * interfaceZoom))
-        .frame(
-            minWidth: 300 * interfaceZoom,
-            idealWidth: 340 * interfaceZoom,
-            maxWidth: 360 * interfaceZoom
-        )
+        .fixedSize()
         .accessibilityLabel("Transcript format")
     }
 
@@ -859,13 +798,14 @@ struct TranscriptView: View {
                 }
             }
         } label: {
-            Label(outputFormat.rawValue, systemImage: "textformat")
+            Text(outputFormat.rawValue)
                 .font(.system(size: 13 * interfaceZoom))
         }
-        .modifier(AdaptiveGlassButtonStyle())
+        .buttonStyle(.bordered)
         .fixedSize()
         .accessibilityLabel("Transcript format")
         .accessibilityValue(outputFormat.rawValue)
+        .controlSize(.regular)
     }
 
     private var phraseLengthControl: some View {
@@ -875,7 +815,9 @@ struct TranscriptView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize()
 
-            Slider(value: $grouping, in: 0...1)
+            Slider(value: $grouping, in: 0...1) { editing in
+                if !editing { onPresentationChange(outputFormat, grouping) }
+            }
                 .accessibilityLabel("Phrase length")
                 .accessibilityValue(phraseLengthLabel)
 
@@ -888,19 +830,21 @@ struct TranscriptView: View {
     }
 
     private var wordCount: Int {
-        displayText.split(whereSeparator: { $0.isWhitespace }).count
+        editedText.split(whereSeparator: \.isWhitespace).count
     }
 
     private var characterCount: Int {
-        displayText.count
+        editedText.count
     }
 
     private var wordCountLabel: String {
-        wordCount == 1 ? "1 word" : "\(wordCount) words"
+        let count = wordCount
+        return count == 1 ? "1 word" : "\(count) words"
     }
 
     private var characterCountLabel: String {
-        characterCount == 1 ? "1 character" : "\(characterCount) characters"
+        let count = characterCount
+        return count == 1 ? "1 character" : "\(count) characters"
     }
 
     private var phraseLengthLabel: String {
@@ -931,7 +875,7 @@ struct TranscriptView: View {
         if resetPosition {
             searchNavigation = TranscriptSearchNavigation()
         }
-        searchNavigation.updateMatchCount(searchMatchCount)
+        searchNavigation.updateMatchCount(trimmedSearchText.isEmpty ? 0 : TranscriptSearch.matchCount(in: searchTargetText, query: searchText))
     }
 
     private func toggleCountMetric() {
@@ -981,7 +925,7 @@ struct TranscriptView: View {
             richTextDraft: richTextDraft,
             currentText: preservedDraft.text
         )
-        hasEdits = editedText != originalText || richTextData != nil
+        hasEdits = markdownDraft != originalText || richTextData != nil
         canUndo = false
         onPresentationChange(newFormat, grouping)
         updateSearchNavigation(resetPosition: true)
@@ -990,11 +934,6 @@ struct TranscriptView: View {
 
     private func toggleEditing() {
         isEditing.toggle()
-        if isEditing && editedText.isEmpty {
-            editedText = outputFormat == .rtf
-                ? result.formatted(as: .rtf, grouping: grouping)
-                : originalText
-        }
         if isEditing {
             DispatchQueue.main.async {
                 isFocused = true
@@ -1030,9 +969,9 @@ struct TranscriptView: View {
     }
 
     private func resetEdits() {
-        let resetText = outputFormat == .rtf
-            ? result.formatted(as: .rtf, grouping: grouping)
-            : originalText
+        let resetText = originalText
+        markdownDraft = resetText
+        richTextDraft = resetText
         pendingRichTextAction = .replaceAll(resetText)
         richTextData = nil
         hasEdits = editedText != resetText
@@ -1057,19 +996,20 @@ struct TranscriptView: View {
     }
 
     private func persistEditsIfNeeded() {
-        guard editedText != lastSavedText || richTextData != lastSavedRichTextData else {
+        guard markdownDraft != lastSavedText || richTextData != lastSavedRichTextData else {
             isSaving = false
             return
         }
-        onPersistEdits(editedText, richTextData)
-        lastSavedText = editedText
+        onPersistEdits(markdownDraft, richTextData)
+        lastSavedText = markdownDraft
         lastSavedRichTextData = richTextData
         isSaving = false
     }
 
     private func refreshRenderedTranscript() {
-        let text = isEditableFormat ? editedText : formattedText
-        renderedTranscript = highlightedTranscript(text)
+        guard !isEditing else { return }
+        renderedTranscript = highlightedTranscript(displayText)
+        if !trimmedSearchText.isEmpty { updateSearchNavigation() }
     }
 }
 
@@ -1108,7 +1048,7 @@ enum TranscriptDraftPreservation {
     }
 }
 
-private struct AdaptiveGlassButtonStyle: ViewModifier {
+struct AdaptiveGlassButtonStyle: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {

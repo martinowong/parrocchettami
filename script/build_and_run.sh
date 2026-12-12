@@ -9,8 +9,8 @@ PACKAGE_DIR="$ROOT_DIR/Parrocchettami"
 
 build_binary() {
   cd "$PACKAGE_DIR"
-  swift build
-  swift build --show-bin-path
+  bash "$ROOT_DIR/scripts/build-macos.sh"
+  bash "$ROOT_DIR/scripts/build-macos.sh" --show-bin-path
 }
 
 case "$MODE" in

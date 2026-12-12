@@ -4,7 +4,7 @@ A native macOS app for local, offline audio transcription using NVIDIA Parakeet 
 
 ## Beta transcription engines
 
-In **Settings → General**, turn on **Beta transcription engines** to select FluidAudio (Core ML) or Cohere Nano (Metal, Apple Silicon on macOS 26+). The default is Parakeet GGUF. Switching Beta off immediately restores GGUF without deleting models or changing saved transcripts. Engine changes are locked during transcription, model setup, and active queues.
+In **Settings → General**, turn on **Beta transcription engines** to select FluidAudio (Core ML) or Cohere Nano (Metal, Apple Silicon on macOS 26+). The default is Parakeet GGUF. Switching Beta off immediately restores GGUF without deleting models or changing saved transcripts. Engine changes are locked during recording, transcription, beta model setup, and active queues. When an engine does not support your default language it uses Auto-detect without erasing your preference.
 
 Model downloads are opt-in. FluidAudio reuses its shared Parakeet v3 Core ML cache; Cohere reuses a complete timestamp-capable `~/.cache/cohere-metal/nano` export or installs checked weights under Application Support. FluidAudio detects language automatically; Cohere supports verbatim text and word timestamps but not word confidence. Building the helpers uses a pinned Cohere Git revision; optionally set `COHERE_SOURCE_DIR` to an existing matching checkout.
 
@@ -14,19 +14,21 @@ Model downloads are opt-in. FluidAudio reuses its shared Parakeet v3 Core ML cac
 - **WhatsApp voice notes** — built-in OPUS decoding via bundled `opusdec`
 - **Live microphone recording** — real-time waveform, mic selector, pause/resume, timer
 - **Multilingual transcription** — 25 European languages via Parakeet TDT 0.6B v3 (auto-detect or manual)
-- **Three output formats**
-  - **Plain Text** — clean transcription, optionally editable with undo/save
+- **Batch queue** — stage several files, change their order or language, and export completed transcripts together
+- **Four output formats**
+  - **Markdown** — editable source with an inline formatting preview
+  - **Rich Text** — editable text with formatting saved as RTF
   - **Timestamped** — word-level timestamps with adjustable phrase grouping
   - **SRT** — subtitle export with sentence grouping
 - **Cancel transcription** — abort long-running transcriptions
-- **Edit & search** — edit plain text results, undo edits (up to 50 steps), find text
+- **Edit & search** — edit Markdown or Rich Text, undo changes and find text
 - **Persistent history** — recent transcriptions saved locally, reopen/export/delete
 - **Autosaved corrections** — edited text, rich text, language, format, and phrase grouping persist with each transcript
 - **Confidence review** — highlight words below 72% model confidence for quick correction
 - **Recoverable archive** — archive and restore transcripts without counting them against the configurable recent-history limit
 - **In-app updates** — Sparkle-powered update checks for new releases
 - **Fast & local** — Metal-accelerated on Apple Silicon, everything stays on your Mac
-- **Copy & export** — copy to clipboard or save as `.txt` / `.srt`
+- **Copy & export** — copy to clipboard or save as `.md`, `.rtf`, `.txt` or `.srt`
 
 ## Requirements
 
@@ -60,32 +62,24 @@ RAM scales modestly with audio length — longer files produce larger KV caches,
 ./run.sh
 ```
 
-The app appears in your Dock with a custom icon. The status pill shows green "Ready" once the model is found.
-
 ## Usage
 
-### Transcribe a file
-1. Drag an audio file onto the **Open File** card, or click it to browse (⌘O)
-2. Optionally select a language from the dropdown (default: auto-detect)
-3. Wait for transcription — audio duration is shown during progress
-4. Switch between **Plain Text** / **Timestamped** / **SRT** using the segmented control
-5. Adjust phrase grouping with the **Short ↔ Long** slider
-6. Click **Copy** or **Export** to save
+### Start a transcription
 
-### Record live audio
-1. Click the **Record** button (⌘R)
-2. Grant microphone permission if prompted
-3. Speak — the waveform animates in real time, timer shows elapsed time
-4. Click again to **pause**, click once more to resume
-5. Click **Done** (⌘↩) to stop and transcribe
-6. Or click **Cancel** during transcription to abort
+Choose **New Transcription** (⌘N) and set the language if needed.
 
-### Edit a transcript
-1. In **Plain Text** mode, click the pencil icon to enter edit mode
-2. Make changes — undo is available while editing
-3. Corrections are autosaved after a short delay; the header shows saving state
-4. Use reset to restore the original model transcript
-5. Copy or export the edited version
+- **Choose Files…** (⌘O): click to browse or drop audio directly onto the panel. A single file starts immediately.
+- **Record** (⌘R): choose a microphone, then click **Record**. Grant access when prompted. Use ⌘R to pause or resume and **Finish** (⌘↩) to transcribe. **Discard** asks before deleting the take.
+
+### Transcribe several files
+
+Select or drop multiple files to stage a queue. Use each row’s menu to reorder files or set a language, then click **Start Queue**. If an engine change leaves an unsupported language, **Use Auto-detect** updates only the affected waiting files. You can browse history while the queue runs. **Export All…** saves completed transcripts as Markdown.
+
+### Edit and export
+
+Use the pencil to edit **Markdown** or **Rich Text**. Changes save automatically. **Find** (⌘F) searches the open transcript. Use **Review** when word confidence is available.
+
+**Timestamped** and **SRT** use the original timed words. Adjust phrase length with the slider. Choose **Copy** or **Export** (⇧⌘E) for the current format.
 
 ### Review uncertain words
 1. Open a transcript that contains word timing and confidence data
@@ -93,14 +87,11 @@ The app appears in your Dock with a custom icon. The status pill shows green "Re
 3. Words below 72% confidence are highlighted in orange
 4. Click the pencil to correct them; edits are saved automatically
 
-### Microphone selection
-Use the dropdown below the Record button to choose a different mic. Click the refresh icon to re-scan available devices.
-
 ### History
 Past transcriptions appear in the sidebar with a short text preview. Search checks both titles and transcript contents. Use a row's context menu to rename, export, archive, restore, or delete it. The Settings window controls how many recent, unarchived transcripts are retained; archived transcripts are protected from that limit. **Clear History** wipes all history.
 
 ### Language selection
-Choose from 25 European languages in the header dropdown, or leave on **Auto-detect** to let the model decide.
+Use the language picker for the next transcription or set a default in **Settings → General**. Choices depend on the selected engine.
 
 ## How It Works
 

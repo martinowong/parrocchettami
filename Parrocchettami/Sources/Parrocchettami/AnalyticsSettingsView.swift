@@ -2,26 +2,29 @@ import Charts
 import SwiftUI
 
 struct AnalyticsSettingsView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.locale) private var locale
     @EnvironmentObject private var history: HistoryManager
 
+    var body: some View {
+        ActivityReport(
+            dailyStats: TranscriptionAnalytics.dailyStats(from: history.entries),
+            audioDuration: history.entries.reduce(0) { $0 + ($1.audioDuration ?? 0) },
+            wordCount: history.entries.reduce(0) { $0 + TranscriptionAnalytics.wordCount(for: $1) },
+            isEmpty: history.entries.isEmpty
+        )
+    }
+
+}
+
+private struct ActivityReport: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
     @State private var metric: AnalyticsMetric = .minutes
     @State private var selectedDay: Date?
 
-    private var dailyStats: [DailyTranscriptionStats] {
-        TranscriptionAnalytics.dailyStats(from: history.entries)
-    }
-
-    private var allTimeAudioDuration: TimeInterval {
-        history.entries.compactMap(\.audioDuration).reduce(0, +)
-    }
-
-    private var allTimeWordCount: Int {
-        history.entries.reduce(0) {
-            $0 + TranscriptionAnalytics.wordCount(for: $1)
-        }
-    }
+    let dailyStats: [DailyTranscriptionStats]
+    let audioDuration: TimeInterval
+    let wordCount: Int
+    let isEmpty: Bool
 
     private var periodSummary: TranscriptionActivitySummary {
         TranscriptionAnalytics.summary(from: dailyStats)
@@ -41,7 +44,6 @@ struct AnalyticsSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                activityHeader
                 summaryCards
                 chartPanel
                 privacyNote
@@ -55,48 +57,23 @@ struct AnalyticsSettingsView: View {
         }
     }
 
-    private var activityHeader: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Activity on this Mac")
-                .font(.title2.weight(.semibold))
-            Text("A private summary built from the transcripts saved in your History.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
     private var summaryCards: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                audioSummaryCard
-                wordsSummaryCard
-            }
-
-            VStack(spacing: 12) {
-                audioSummaryCard
-                wordsSummaryCard
-            }
+        HStack(spacing: 24) {
+            summary("Audio transcribed", Self.formattedDuration(audioDuration, locale: locale))
+            Divider()
+            summary("Words transcribed", wordCount.formatted(.number.locale(locale)))
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var audioSummaryCard: some View {
-        summaryCard(
-            title: "All-time audio",
-            value: Self.formattedDuration(allTimeAudioDuration, locale: locale),
-            symbol: "waveform",
-            tint: .blue
-        )
-    }
-
-    private var wordsSummaryCard: some View {
-        summaryCard(
-            title: "All-time words",
-            value: allTimeWordCount.formatted(.number.locale(locale)),
-            symbol: "text.word.spacing",
-            tint: .purple
-        )
+    private func summary(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            Text(value).font(.title.weight(.semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private var chartPanel: some View {
@@ -266,51 +243,13 @@ struct AnalyticsSettingsView: View {
 
     private var privacyNote: some View {
         Label(
-            "Activity stays on this Mac. It is calculated from your saved transcript history and is never sent anywhere.",
+            "Totals include only transcripts saved on this Mac, including archived transcripts.",
             systemImage: "lock.fill"
         )
         .font(.caption)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
-    }
-
-    private func summaryCard(
-        title: String,
-        value: String,
-        symbol: String,
-        tint: Color
-    ) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 34, height: 34)
-                .background(tint.opacity(0.12), in: Circle())
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(value)
-                    .font(.title3.weight(.semibold))
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 4)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 68)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.07))
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), \(value)")
     }
 
     private var periodDescription: String {
@@ -325,11 +264,11 @@ struct AnalyticsSettingsView: View {
     }
 
     private var emptyStateTitle: String {
-        history.entries.isEmpty ? "No local activity yet" : "No \(metric.title.lowercased()) this week"
+        isEmpty ? "No local activity yet" : "No \(metric.title.lowercased()) this week"
     }
 
     private var emptyStateDescription: String {
-        if history.entries.isEmpty {
+        if isEmpty {
             return "Complete a transcription and keep it in History to start your private activity summary."
         }
         return metric == .minutes
@@ -410,7 +349,7 @@ private enum AnalyticsMetric: String, CaseIterable, Identifiable {
     func accessibilityValue(for stats: DailyTranscriptionStats, locale: Locale) -> String {
         switch self {
         case .minutes:
-            return AnalyticsSettingsView.formattedDuration(stats.audioDuration, locale: locale) + " of audio"
+            return ActivityReport.formattedDuration(stats.audioDuration, locale: locale) + " of audio"
         case .words:
             return "\(stats.wordCount.formatted(.number.locale(locale))) words"
         }

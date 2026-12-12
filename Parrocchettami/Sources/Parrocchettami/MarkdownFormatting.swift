@@ -20,6 +20,14 @@ struct MarkdownFormattingResult {
 }
 
 enum MarkdownFormatting {
+    static func render(_ text: String) -> AttributedString {
+        // Full block parsing drops paragraph boundaries when displayed by SwiftUI Text.
+        (try? AttributedString(markdown: text, options: .init(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        ))) ?? AttributedString(text)
+    }
+
     static func toggling(
         _ style: MarkdownStyle,
         in text: String,

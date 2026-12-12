@@ -55,8 +55,7 @@ struct ContentView: View {
     @State private var errorDetails: ErrorDetails?
     @State private var elapsedTime: TimeInterval = 0
     @State private var timer: Timer?
-    @State private var outputFormat: OutputFormat = .markdown
-    @State private var grouping: Double = 0.5
+    @State private var timerStartedAt: TimeInterval?
     @State private var showDiagnostics = false
     @State private var audioDuration: TimeInterval?
     @State private var selectedLanguage =
@@ -70,12 +69,11 @@ struct ContentView: View {
     @State private var showDeleteEntryConfirmation: HistoryEntry?
     @State private var renameEntry: HistoryEntry?
     @State private var renameText = ""
-    @State private var currentHistoryEntryID: UUID?
     @State private var showDiscardRecordingConfirmation = false
     @State private var historySearchText = ""
     @State private var sidebarSelection: SidebarSelection? = .newTranscription
     @State private var showArchived = false
-    @State private var currentTranscriptLanguageName = "Auto-detect"
+    @State private var requestingMicrophone = false
     @State private var showTutorial = !UserDefaults.standard.bool(forKey: "hasCompletedTutorialV1")
     @State private var tutorialStep: TutorialStep = .splash
     @State private var tutorialOutputFormat: OutputFormat = .markdown
@@ -94,12 +92,12 @@ struct ContentView: View {
     private var supportedLanguages: [TranscriptionLanguage] { transcriber.engine.languages }
 
     private var isBusy: Bool {
-        recorder.isRecording || recorder.isFinishingRecording
+        requestingMicrophone || recorder.isRecording || recorder.isFinishingRecording
             || isStartingTranscription || transcriber.isTranscribing || batchQueue.isRunning
     }
 
     private var isNewTranscriptionLocked: Bool {
-        recorder.isRecording || recorder.isFinishingRecording
+        requestingMicrophone || recorder.isRecording || recorder.isFinishingRecording
             || isStartingTranscription
             || (transcriber.isTranscribing && !batchQueue.isRunning)
     }
@@ -111,18 +109,20 @@ struct ContentView: View {
         return .idle
     }
 
-    private var selectedLanguageName: String {
-        supportedLanguages.first(where: { $0.code == selectedLanguage })?.name ?? "Auto-detect"
+    private var effectiveLanguage: TranscriptionLanguage {
+        transcriber.engine.language(for: selectedLanguage)
     }
 
     private var sidebarListSelection: Binding<SidebarSelection?> {
         Binding(
             get: { showTutorial ? .newTranscription : sidebarSelection },
             set: { selection in
-                guard !showTutorial else { return }
-                if isNewTranscriptionLocked,
-                   selection == .newTranscription,
-                   selection != sidebarSelection { return }
+                guard !showTutorial, let selection else { return }
+                if recorder.isRecording || recorder.isFinishingRecording || requestingMicrophone { return }
+                if selection == .newTranscription && !isNewTranscriptionLocked {
+                    startNewTranscription()
+                    return
+                }
                 sidebarSelection = selection
             }
         )
@@ -189,13 +189,21 @@ struct ContentView: View {
             showTutorialAction: startTutorial,
             isRecording: recorder.isRecording,
             isPaused: recorder.isPaused,
-            isTranscribing: isStartingTranscription || transcriber.isTranscribing || recorder.isFinishingRecording,
-            isInputNavigationLocked: isNewTranscriptionLocked,
-            isReady: transcriber.cliReady,
-            hasResult: transcriber.transcriptionResult != nil,
-            hasFile: selectedFile != nil
+            isTranscribing: isStartingTranscription || transcriber.isTranscribing || recorder.isFinishingRecording || requestingMicrophone || batchQueue.isRunning,
+            isInputNavigationLocked: isNewTranscriptionLocked || showTutorial,
+            isReady: transcriber.cliReady && !showTutorial
         ))
         .background(WindowFocusResetter())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let error = history.lastError {
+                Label("History isn’t saving. Export new work before quitting.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .help(error)
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
+                    .background(Color.orange.opacity(0.12))
+            }
+        }
         .sheet(item: $errorDetails) { details in
             ErrorDetailsSheet(
                 message: details.message,
@@ -242,7 +250,7 @@ struct ContentView: View {
                 Button("Delete", role: .destructive) {
                     let destination = historyDestination(afterRemoving: entry)
                     history.delete(entry)
-                    if sidebarSelection == .history(entry.id) || currentHistoryEntryID == entry.id {
+                    if sidebarSelection == .history(entry.id) {
                         selectHistoryDestination(destination)
                     }
                 }
@@ -253,36 +261,21 @@ struct ContentView: View {
                 Text("The transcription of \"\(entry.fileName)\" will be permanently removed.")
             }
         }
-        .onChange(of: transcriber.engine) { _, engine in
-            if !engine.languages.contains(where: { $0.code == selectedLanguage }) { selectedLanguage = "" }
-            if !engine.languages.contains(where: { $0.code == defaultTranscriptionLanguage }) { defaultTranscriptionLanguage = "" }
-        }
         .onChange(of: modelInstaller.isInstalled) { _, installed in
-            if installed { Task { await transcriber.locateCLI() } }
+            if installed && transcriber.engine == .gguf { Task { await transcriber.locateCLI() } }
         }
-        .onChange(of: sidebarSelection) { _, selection in
-            switch selection {
-            case let .history(id):
-                guard let entry = history.entries.first(where: { $0.id == id }) else { return }
-                openHistoryEntry(entry)
-            case .queue:
-                break
-            case .newTranscription, .none:
-                if transcriber.transcriptionResult != nil || selectedFile != nil {
-                    clearFile(cancelActiveTranscription: !batchQueue.isRunning)
-                }
+        .onChange(of: recorder.lastError) { _, error in
+            if let error, recorder.isRecording, error.hasPrefix("Recording write failed") {
+                recorder.pauseRecording()
+                stopTimer()
+                showError(error)
             }
         }
         .onChange(of: historyRetentionLimit) { _, newLimit in
             history.updateRetentionLimit(newLimit)
         }
         .onChange(of: defaultTranscriptionLanguage) { _, newLanguage in
-            if sidebarSelection == .newTranscription,
-               selectedFile == nil,
-               transcriber.transcriptionResult == nil,
-               !recorder.isRecording {
-                selectedLanguage = newLanguage
-            }
+            if !isNewTranscriptionLocked { selectedLanguage = newLanguage }
         }
         .onChange(of: batchQueue.isRunning) { wasRunning, isRunning in
             if wasRunning, !isRunning, batchQueue.isFinished,
@@ -300,6 +293,7 @@ struct ContentView: View {
     }
 
     private func startTutorial() {
+        guard !isBusy, !showTutorial else { return }
         tutorialStep = .splash
         tutorialOutputFormat = .markdown
         tutorialGrouping = 0.5
@@ -340,20 +334,18 @@ struct ContentView: View {
     }
 
     private var newTranscriptionRow: some View {
-        Button(action: startNewTranscription) {
-            Label("New Transcription", systemImage: "plus")
-                .font(.system(size: 13 * interfaceZoom.scale, weight: .medium))
-                .frame(maxWidth: .infinity, minHeight: 24 * interfaceZoom.scale, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(isNewTranscriptionLocked)
-        .help(isNewTranscriptionLocked ? "Finish the current transcription first" : "Start a new transcription")
-        .accessibilityHint("Clears the current result and opens a fresh transcription.")
+        Label(isNewTranscriptionLocked ? (transcriber.recordingActive ? "Recording" : "Transcribing…") : "New Transcription",
+              systemImage: isNewTranscriptionLocked ? "waveform" : "plus")
+            .font(.system(size: 13 * interfaceZoom.scale, weight: .medium))
+            .frame(maxWidth: .infinity, minHeight: 24 * interfaceZoom.scale, alignment: .leading)
+            .contentShape(Rectangle())
+            .help(isNewTranscriptionLocked ? "Show current progress" : "New Transcription (⌘N)")
     }
 
     private var sidebar: some View {
-        List(selection: sidebarListSelection) {
+        let recent = filteredHistoryEntries
+        let archived = filteredArchivedEntries
+        return List(selection: sidebarListSelection) {
             Section {
                 sidebarSearchField
             }
@@ -378,20 +370,22 @@ struct ContentView: View {
                 }
             }
 
-            Section {
-                ForEach(filteredHistoryEntries) { entry in
-                    sidebarHistoryRow(entry, isArchived: false)
+            if !recent.isEmpty {
+                Section(historySearchText.isEmpty ? "Recent Transcriptions" : "Search Results") {
+                    ForEach(recent) { entry in
+                        sidebarHistoryRow(entry, isArchived: false)
+                    }
                 }
-            } header: {
-                Text("Recent Transcriptions")
-                    .font(.system(size: 11 * interfaceZoom.scale, weight: .semibold))
-                    .padding(.leading, 8 * interfaceZoom.scale)
+            } else if archived.isEmpty && !historySearchText.isEmpty {
+                Text("No matching transcripts")
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 8)
             }
 
-            if !filteredArchivedEntries.isEmpty {
+            if !archived.isEmpty {
                 Section {
                     if showArchived || !historySearchText.isEmpty {
-                        ForEach(filteredArchivedEntries) { entry in
+                        ForEach(archived) { entry in
                             sidebarHistoryRow(entry, isArchived: true)
                         }
                     }
@@ -404,7 +398,7 @@ struct ContentView: View {
                         HStack(spacing: 5) {
                             Image(systemName: showArchived ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 9, weight: .semibold))
-                            Text("Archived (\(filteredArchivedEntries.count))")
+                            Text("Archived (\(archived.count))")
                                 .font(.system(size: 11 * interfaceZoom.scale, weight: .semibold))
                             Spacer()
                         }
@@ -495,7 +489,8 @@ struct ContentView: View {
                 exportResult(
                     entry.result.formatted(as: entry.outputFormat, grouping: entry.grouping),
                     format: entry.outputFormat,
-                    rtfData: entry.richTextData
+                    rtfData: entry.richTextData,
+                    title: entry.fileName
                 )
             }
             if isArchived {
@@ -504,7 +499,7 @@ struct ContentView: View {
                 Button("Archive") {
                     let destination = historyDestination(afterRemoving: entry)
                     history.archive(entry)
-                    if sidebarSelection == .history(entry.id) || currentHistoryEntryID == entry.id {
+                    if sidebarSelection == .history(entry.id) {
                         selectHistoryDestination(destination)
                     }
                 }
@@ -558,7 +553,7 @@ struct ContentView: View {
         switch sidebarSelection {
         case let .history(id):
             if let entry = history.entries.first(where: { $0.id == id }) {
-                transcriptDetail(entry.result)
+                transcriptDetail(entry)
             } else {
                 ContentUnavailableView(
                     "Choose a transcript",
@@ -571,8 +566,6 @@ struct ContentView: View {
         case .newTranscription, .none:
             if transcriber.isTranscribing, !batchQueue.isRunning {
                 progressDetail
-            } else if !batchQueue.isRunning, let result = transcriber.transcriptionResult {
-                transcriptDetail(result)
             } else {
                 newTranscriptionDetail
             }
@@ -583,7 +576,7 @@ struct ContentView: View {
     private var tutorialDetail: some View {
         switch tutorialStep {
         case .splash, .input:
-            tutorialInputDetail
+            newTranscriptionDetail
         case .processing:
             tutorialProgressDetail
         case .review, .finish:
@@ -591,30 +584,8 @@ struct ContentView: View {
         }
     }
 
-    private var tutorialInputDetail: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("New transcription")
-                        .font(.largeTitle.bold())
-
-                    Label("\(transcriber.engine.title) · On-device", systemImage: "lock")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-
-                inputSection
-            }
-            .frame(maxWidth: 900, alignment: .leading)
-            .padding(.horizontal, 36)
-            .padding(.vertical, 32)
-            .frame(maxWidth: .infinity, alignment: .center)
-        }
-    }
-
     private var tutorialProgressDetail: some View {
         TutorialQueuePreview()
-        .padding(36)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
@@ -663,38 +634,47 @@ struct ContentView: View {
     )
 
     private var newTranscriptionDetail: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("New transcription")
-                        .font(.largeTitle.bold())
-
-                    Label("All processing stays on this Mac", systemImage: "lock")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-
-                if let error = transcriber.cliError {
-                    if transcriber.engine == .gguf && error.localizedCaseInsensitiveContains("model") {
-                        ModelSetupView(installer: modelInstaller)
-                    } else {
-                        SetupRequiredView(message: error, onRetry: { Task { await transcriber.locateCLI() } })
-                    }
-                } else if !transcriber.cliReady {
-                    PreparationStateView()
-                } else {
-                    inputSection
-                }
-
-                if showDiagnostics {
-                    diagnostics
-                }
+        GeometryReader { proxy in
+            ScrollView {
+                inputContent
+                    .frame(minHeight: showTutorial ? 0 : proxy.size.height, alignment: .center)
             }
-            .frame(maxWidth: 900, alignment: .leading)
-            .padding(.horizontal, 36)
-            .padding(.vertical, 32)
-            .frame(maxWidth: .infinity, alignment: .center)
         }
+        .toolbarBackground(.hidden, for: .windowToolbar)
+    }
+
+    private var inputContent: some View {
+        VStack(spacing: 20 * interfaceZoom.scale) {
+            inputTitle
+
+            if showTutorial {
+                inputSection
+            } else if transcriber.isInstalling {
+                ProgressView("Preparing the speech model…")
+                    .frame(maxWidth: .infinity, minHeight: 180)
+            } else if let error = transcriber.cliError {
+                if transcriber.engine == .gguf && error.localizedCaseInsensitiveContains("model") {
+                    ModelSetupView(installer: modelInstaller)
+                } else {
+                    SetupRequiredView(message: error, onRetry: { Task { await transcriber.locateCLI() } })
+                }
+            } else if !transcriber.cliReady {
+                PreparationStateView()
+            } else {
+                inputSection
+            }
+
+            languagePicker
+
+            if showDiagnostics {
+                diagnostics
+            }
+        }
+        .frame(maxWidth: (showTutorial || transcriber.cliReady ? 468 : 640) * interfaceZoom.scale)
+        .padding(.horizontal, 28)
+        .padding(.top, 24)
+        .padding(.bottom, showTutorial ? 24 : 72)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private var progressDetail: some View {
@@ -725,10 +705,14 @@ struct ContentView: View {
             canShowExport: lastBatchExportDirectory != nil,
             onAddFiles: openQueueFilePicker,
             onStart: startBatchQueue,
+            onResolveLanguages: { batchQueue.useAutoDetectForUnsupportedLanguages(in: transcriber.engine) },
             onPauseAfterCurrent: batchQueue.pauseAfterCurrent,
             onCancel: { batchQueue.cancel($0, transcriber: transcriber) },
             onRetry: { retryBatchJob($0) },
-            onRemove: { batchQueue.remove($0) },
+            onRemove: {
+                batchQueue.remove($0)
+                if !batchQueue.hasJobs { startNewTranscription() }
+            },
             onMove: { batchQueue.moveWaitingJob($0, earlier: $1) },
             onLanguage: { id, language in
                 batchQueue.updateLanguage(code: language.code, name: language.name, for: id)
@@ -745,85 +729,50 @@ struct ContentView: View {
         )
     }
 
-    private func transcriptDetail(_ result: TranscriptionResult) -> some View {
-        let entryID = currentHistoryEntryID
-        let entry = entryID.flatMap { id in history.entries.first(where: { $0.id == id }) }
-        let title = entry?.fileName ?? fileName
+    private func transcriptDetail(_ entry: HistoryEntry) -> some View {
+        TranscriptDocument(entry: entry, history: history, onCopy: copyToClipboard) { text, format, data in
+            exportResult(text, format: format, rtfData: data, title: entry.fileName)
+        }
+        .id(entry.id)
+    }
 
-        return TranscriptView(
-            result: result,
-            originalText: entry?.originalText ?? result.text,
-            title: title,
-            durationText: audioDuration.map(formattedDuration),
-            languageName: entry?.languageName ?? currentTranscriptLanguageName,
-            initialRichTextData: entry?.richTextData,
-            outputFormat: $outputFormat,
-            grouping: $grouping,
-            onCopy: copyToClipboard,
-            onSave: exportResult,
-            onRename: { newName in
-                renameTranscript(id: entryID, to: newName)
-            },
-            onPersistEdits: { text, richTextData in
-                persistTranscriptEdits(id: entryID, text: text, richTextData: richTextData)
-            },
-            onPresentationChange: { format, grouping in
-                persistPresentation(id: entryID, format: format, grouping: grouping)
+    private var inputTitle: some View {
+        VStack(spacing: 6) {
+            if !showTutorial, !recorder.isRecording, !recorder.isFinishingRecording,
+               let icon = NSApp.applicationIconImage {
+                Image(nsImage: icon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 84 * interfaceZoom.scale, height: 84 * interfaceZoom.scale)
+                    .accessibilityHidden(true)
             }
-        )
-        .id(entryID)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(nsColor: .textBackgroundColor))
+            Text("New Transcription")
+                .font(.system(size: 22 * interfaceZoom.scale, weight: .bold))
+            Label(transcriber.betaEnabled ? "\(transcriber.engine.title) · On this Mac" : "Audio stays on this Mac", systemImage: "lock")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var languagePicker: some View {
+        Picker("Language:", selection: Binding(
+            get: { effectiveLanguage.code },
+            set: { selectedLanguage = $0 }
+        )) {
+            ForEach(supportedLanguages) { Text($0.name).tag($0.code) }
+        }
+        .pickerStyle(.menu)
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .disabled(supportedLanguages.count == 1 || isNewTranscriptionLocked)
+        .help(supportedLanguages.count == 1 ? "This engine detects the language automatically." : "Language for new files and recordings")
     }
 
     private var inputSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Label("Language", systemImage: "globe")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.secondary)
-
-                Menu {
-                    ForEach(supportedLanguages, id: \.code) { lang in
-                        Button {
-                            selectedLanguage = lang.code
-                        } label: {
-                            if selectedLanguage == lang.code {
-                                Label(lang.name, systemImage: "checkmark")
-                            } else {
-                                Text(lang.name)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(selectedLanguageName)
-                            .lineLimit(1)
-
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .frame(minWidth: 150, alignment: .leading)
-                    .background(.quaternary.opacity(0.8), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .menuStyle(.borderlessButton)
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(supportedLanguages.count == 1)
-                .accessibilityLabel("Transcription language")
-                .accessibilityValue(selectedLanguageName)
-
-                Spacer()
-            }
+        Group {
             InputWorkspace(
                 recorder: recorder,
-                isReady: transcriber.cliReady,
+                isReady: showTutorial || (transcriber.cliReady && !requestingMicrophone),
                 isTranscribing: isStartingTranscription || transcriber.isTranscribing,
                 isBatchRunning: batchQueue.isRunning,
                 elapsedTime: elapsedTime,
@@ -900,13 +849,18 @@ struct ContentView: View {
     }
 
     private func toggleRecording() {
-        guard !recorder.isFinishingRecording,
+        guard !showTutorial, !requestingMicrophone, !batchQueue.isRunning, transcriber.cliReady,
+              !recorder.isFinishingRecording,
               !isStartingTranscription,
               !transcriber.isTranscribing else { return }
 
         if recorder.isPaused {
             recorder.resumeRecording()
-            startTimer(reset: false)
+            if recorder.isPaused {
+                showError(recorder.lastError ?? "Could not resume recording.")
+            } else {
+                startTimer(reset: false)
+            }
             return
         }
         if recorder.isRecording {
@@ -915,7 +869,18 @@ struct ContentView: View {
             return
         }
 
-        Task {
+        recorder.refreshMics()
+        guard recorder.selectedMic != nil else {
+            showError("No microphone found. Connect a microphone and try again.")
+            return
+        }
+        requestingMicrophone = true
+        transcriber.recordingActive = true
+        Task { @MainActor in
+            defer {
+                requestingMicrophone = false
+                transcriber.recordingActive = recorder.isRecording
+            }
             guard await recorder.requestPermission() else {
                 await MainActor.run {
                     showError("Microphone access is disabled. Enable it in System Settings › Privacy & Security › Microphone.")
@@ -927,6 +892,7 @@ struct ContentView: View {
                 if let error = recorder.startRecording() {
                     showError("Recording failed: \(error)")
                 } else {
+                    sidebarSelection = .newTranscription
                     startTimer()
                 }
             }
@@ -937,6 +903,7 @@ struct ContentView: View {
         guard recorder.isRecording, !recorder.isFinishingRecording else { return }
         recorder.stopRecording { url, errorMessage in
             stopTimer()
+            transcriber.recordingActive = false
             lastRecordingConversionError = errorMessage
             guard let url else {
                 showError(errorMessage ?? recorder.lastError ?? "The recording could not be converted to audio.")
@@ -948,12 +915,14 @@ struct ContentView: View {
 
     private func discardRecording() {
         recorder.discardRecording()
+        transcriber.recordingActive = false
         stopTimer()
         elapsedTime = 0
     }
 
     private func openFilePicker() {
-        if batchQueue.isRunning {
+        guard !showTutorial, transcriber.cliReady else { return }
+        if batchQueue.isRunning || sidebarSelection == .queue {
             openQueueFilePicker()
             return
         }
@@ -962,7 +931,7 @@ struct ContentView: View {
         panel.title = "Choose audio to transcribe"
         panel.prompt = "Choose"
         panel.message = "Choose one file, or select several to create a transcription queue. Everything is processed locally."
-        panel.allowedContentTypes = supportedAudioTypes
+        panel.allowedContentTypes = AudioFileType.contentTypes
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
 
@@ -979,7 +948,7 @@ struct ContentView: View {
         panel.title = "Add audio to queue"
         panel.prompt = "Add to Queue"
         panel.message = "Select one or more audio files. New files join the end of the queue."
-        panel.allowedContentTypes = supportedAudioTypes
+        panel.allowedContentTypes = AudioFileType.contentTypes
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
 
@@ -987,27 +956,18 @@ struct ContentView: View {
         enqueueBatch(panel.urls)
     }
 
-    private var supportedAudioTypes: [UTType] {
-        [.wav, .mp3, .mpeg4Audio]
-            + ["flac", "ogg", "opus", "m4a", "aiff", "aac"].compactMap { UTType(filenameExtension: $0) }
-    }
-
     private func handleSelectedFiles(_ urls: [URL]) {
-        let validURLs = urls.filter(isSupportedAudioFile)
-        guard !validURLs.isEmpty else { return }
-        if validURLs.count == 1, urls.count == 1, let url = validURLs.first {
+        guard !isNewTranscriptionLocked, !showTutorial else { return }
+        let validURLs = urls.filter(AudioFileType.supports)
+        guard !validURLs.isEmpty else {
+            showError("Choose a WAV, MP3, M4A, FLAC, OGG, OPUS, AIFF or AAC file.")
+            return
+        }
+        if !batchQueue.isRunning, urls.count == 1, let url = validURLs.first {
             setFile(url)
         } else {
             enqueueBatch(validURLs)
         }
-        if validURLs.count != urls.count {
-            queueNotice = "\(validURLs.count) added · \(urls.count - validURLs.count) skipped"
-        }
-    }
-
-    private func isSupportedAudioFile(_ url: URL) -> Bool {
-        ["wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aiff", "aac"]
-            .contains(url.pathExtension.lowercased())
     }
 
     private func enqueueBatch(_ urls: [URL]) {
@@ -1018,10 +978,12 @@ struct ContentView: View {
         let existingIDs = Set(batchQueue.jobs.map(\.id))
         batchQueue.enqueue(
             urls,
-            languageCode: selectedLanguage,
-            languageName: selectedLanguageName
+            languageCode: effectiveLanguage.code,
+            languageName: effectiveLanguage.name
         )
         let newJobs = batchQueue.jobs.filter { !existingIDs.contains($0.id) }
+        lastBatchExportDirectory = nil
+        queueNotice = newJobs.count < urls.count ? "\(newJobs.count) added · \(urls.count - newJobs.count) already queued" : nil
         sidebarSelection = .queue
 
         for job in newJobs {
@@ -1050,7 +1012,6 @@ struct ContentView: View {
                 grouping: 0.5,
                 sourceFileName: job.sourceURL.lastPathComponent
             )
-            transcriber.transcriptionResult = nil
             return entry.id
         }
     }
@@ -1114,14 +1075,11 @@ struct ContentView: View {
 
         do {
             for item in exports {
-                let originalBase = URL(fileURLWithPath: item.0).deletingPathExtension().lastPathComponent
-                let base = originalBase
-                    .replacingOccurrences(of: "[/\\\\:\\p{C}]+", with: "-", options: .regularExpression)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-                var destination = directory.appendingPathComponent((base.isEmpty ? "transcription" : base) + ".md")
+                let base = OutputFormat.exportBase(for: item.0)
+                var destination = directory.appendingPathComponent(base + ".md")
                 var suffix = 2
                 while FileManager.default.fileExists(atPath: destination.path) {
-                    destination = directory.appendingPathComponent("\(base.isEmpty ? "transcription" : base)-\(suffix).md")
+                    destination = directory.appendingPathComponent("\(base)-\(suffix).md")
                     suffix += 1
                 }
                 try item.1.formatted(as: .markdown, grouping: item.2)
@@ -1141,17 +1099,14 @@ struct ContentView: View {
 
     private func setFile(_ url: URL, displayName: String? = nil) {
         guard !isStartingTranscription, !transcriber.isTranscribing else { return }
-        guard isSupportedAudioFile(url) else {
+        guard AudioFileType.supports(url) else {
             showError("“\(url.lastPathComponent)” is not a supported audio file.\nSupported formats: WAV, MP3, M4A, FLAC, OGG, OPUS, AIFF, AAC.")
             return
         }
 
         selectedFile = url
         fileName = displayName ?? url.lastPathComponent
-        currentTranscriptLanguageName = selectedLanguageName
-        grouping = 0.5
-        outputFormat = .markdown
-        transcriber.transcriptionResult = nil
+        sidebarSelection = .newTranscription
         audioDuration = nil
         retryFileURL = nil
         retryFileDisplayName = nil
@@ -1175,27 +1130,15 @@ struct ContentView: View {
         return seconds.isFinite && seconds > 0 ? seconds : nil
     }
 
-    private func clearFile(cancelActiveTranscription: Bool = true) {
+    private func startNewTranscription() {
+        guard !isNewTranscriptionLocked, !showTutorial else { return }
         selectedFile = nil
         fileName = ""
         audioDuration = nil
         retryFileURL = nil
         retryFileDisplayName = nil
         lastRecordingConversionError = nil
-        transcriber.transcriptionResult = nil
-        currentHistoryEntryID = nil
-        if cancelActiveTranscription, transcriber.isTranscribing {
-            transcriber.cancel()
-        }
-        outputFormat = .markdown
-        grouping = 0.5
-    }
-
-    private func startNewTranscription() {
-        guard !isNewTranscriptionLocked else { return }
-        clearFile(cancelActiveTranscription: !batchQueue.isRunning)
         selectedLanguage = defaultTranscriptionLanguage
-        currentTranscriptLanguageName = selectedLanguageName
         sidebarSelection = .newTranscription
     }
 
@@ -1231,9 +1174,6 @@ struct ContentView: View {
             return
         }
         history.rename(entry, to: trimmedName)
-        if currentHistoryEntryID == entry.id {
-            fileName = trimmedName
-        }
         renameEntry = nil
     }
 
@@ -1242,90 +1182,36 @@ struct ContentView: View {
         renameText = ""
     }
 
-    private func renameTranscript(id: UUID?, to newName: String) {
-        let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return }
-        guard let id,
-              let entry = history.entries.first(where: { $0.id == id }) else { return }
-        history.rename(entry, to: trimmedName)
-        if currentHistoryEntryID == id {
-            fileName = trimmedName
-        }
-    }
-
-    private func openHistoryEntry(_ entry: HistoryEntry) {
-        transcriber.transcriptionResult = entry.result
-        fileName = entry.fileName
-        selectedFile = nil
-        audioDuration = entry.audioDuration
-        outputFormat = entry.outputFormat
-        grouping = entry.grouping
-        currentTranscriptLanguageName = entry.languageName
-        currentHistoryEntryID = entry.id
-    }
-
-    private func persistTranscriptEdits(id: UUID?, text: String, richTextData: Data?) {
-        guard let id,
-              let entry = history.entries.first(where: { $0.id == id }) else { return }
-        history.updateTranscript(entry, text: text, richTextData: richTextData)
-        if currentHistoryEntryID == id {
-            transcriber.transcriptionResult = TranscriptionResult(
-                text: text,
-                words: entry.words,
-                frameSec: entry.frameSec
-            )
-        }
-    }
-
-    private func persistPresentation(id: UUID?, format: OutputFormat, grouping: Double) {
-        guard let id,
-              let entry = history.entries.first(where: { $0.id == id }) else { return }
-        history.updatePresentation(entry, format: format, grouping: grouping)
-    }
-
-    private func formattedDuration(_ duration: TimeInterval) -> String {
-        let minutes = Int(duration) / 60
-        let seconds = Int(duration) % 60
-        return minutes > 0 ? "\(minutes)m \(seconds)s" : "\(seconds)s"
-    }
-
     private func startTranscription(_ url: URL, displayName: String? = nil) {
         guard !isStartingTranscription, !transcriber.isTranscribing else { return }
+        let language = effectiveLanguage
+        let title = displayName ?? url.lastPathComponent
         isStartingTranscription = true
         selectedFile = url
         fileName = displayName ?? url.lastPathComponent
         Task {
-            defer {
-                Task { @MainActor in
-                    isStartingTranscription = false
-                }
-            }
+            defer { isStartingTranscription = false }
             do {
-                let result = try await transcriber.transcribe(fileURL: url, language: selectedLanguage)
+                let result = try await transcriber.transcribe(fileURL: url, language: language.code)
                 await MainActor.run {
-                    transcriber.transcriptionResult = result
-                    let shouldSuggestTitle = displayName != nil || fileName.localizedCaseInsensitiveContains("recording")
-                    let storedName = shouldSuggestTitle
-                        ? HistoryEntry.suggestedTitle(from: result.text, fallback: fileName)
-                        : fileName
+                    let storedName = displayName == nil ? title : HistoryEntry.suggestedTitle(from: result.text, fallback: title)
                     let entry = history.add(
                         from: result,
                         fileName: storedName,
                         audioDuration: audioDuration,
-                        languageCode: selectedLanguage,
-                        languageName: selectedLanguageName,
-                        outputFormat: outputFormat,
-                        grouping: grouping,
+                        languageCode: language.code,
+                        languageName: language.name,
                         sourceFileName: displayName == nil ? url.lastPathComponent : nil
                     )
-                    fileName = storedName
-                    currentTranscriptLanguageName = selectedLanguageName
-                    currentHistoryEntryID = entry.id
+                    if sidebarSelection == .newTranscription {
+                        historySearchText = ""
+                        sidebarSelection = .history(entry.id)
+                    }
                     if let sound = NSSound(named: NSSound.Name("Glass")) {
                         sound.volume = 0.28
                         sound.play()
                     }
-                    if displayName != nil {
+                    if displayName != nil, history.lastError == nil {
                         cleanupTemporaryRecording(at: url)
                     }
                 }
@@ -1337,7 +1223,7 @@ struct ContentView: View {
                 if !isCancelled {
                     await MainActor.run {
                         retryFileURL = url
-                        retryFileDisplayName = fileName
+                        retryFileDisplayName = displayName
                         showError(error.localizedDescription)
                     }
                 }
@@ -1349,7 +1235,9 @@ struct ContentView: View {
         let recordingDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("parrocchettami", isDirectory: true)
             .standardizedFileURL
-        guard url.lastPathComponent == "recording.wav",
+        guard url.pathExtension == "wav",
+              url.lastPathComponent.hasPrefix("recording-"),
+              UUID(uuidString: String(url.deletingPathExtension().lastPathComponent.dropFirst("recording-".count))) != nil,
               url.deletingLastPathComponent().standardizedFileURL == recordingDirectory else { return }
         try? FileManager.default.removeItem(at: url)
     }
@@ -1357,14 +1245,20 @@ struct ContentView: View {
     private func startTimer(reset: Bool = true) {
         if reset { elapsedTime = 0 }
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-            elapsedTime += 0.1
+        let origin = ProcessInfo.processInfo.systemUptime - elapsedTime
+        timerStartedAt = origin
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            elapsedTime = ProcessInfo.processInfo.systemUptime - origin
         }
     }
 
     private func stopTimer() {
         timer?.invalidate()
         timer = nil
+        if let timerStartedAt {
+            elapsedTime = ProcessInfo.processInfo.systemUptime - timerStartedAt
+            self.timerStartedAt = nil
+        }
     }
 
     private func showError(_ message: String) {
@@ -1373,6 +1267,7 @@ struct ContentView: View {
 
     private func retryTranscription() {
         guard let retryURL = retryFileURL else { return }
+        sidebarSelection = .newTranscription
         selectedFile = retryURL
         fileName = retryFileDisplayName ?? retryURL.lastPathComponent
         let retryDisplayName = retryFileDisplayName
@@ -1392,24 +1287,12 @@ struct ContentView: View {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
-    private func exportResult(_ text: String, format: OutputFormat, rtfData: Data? = nil) {
+    private func exportResult(_ text: String, format: OutputFormat, rtfData: Data?, title: String) {
         let panel = NSSavePanel()
         panel.title = "Export Transcription"
         panel.prompt = "Export"
-        switch format {
-        case .markdown:
-            panel.nameFieldStringValue = "transcription.md"
-            panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        case .rtf:
-            panel.nameFieldStringValue = "transcription.rtf"
-            panel.allowedContentTypes = [UTType(filenameExtension: "rtf") ?? .plainText]
-        case .timestamped:
-            panel.nameFieldStringValue = "transcription.txt"
-            panel.allowedContentTypes = [.plainText]
-        case .srt:
-            panel.nameFieldStringValue = "transcription.srt"
-            panel.allowedContentTypes = [UTType(filenameExtension: "srt") ?? .plainText]
-        }
+        panel.nameFieldStringValue = format.exportName(for: title)
+        panel.allowedContentTypes = [UTType(filenameExtension: format.fileExtension) ?? .plainText]
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
@@ -1543,13 +1426,14 @@ private struct SidebarHistoryRow: View {
                     .lineLimit(1)
             }
         }
-        .accessibilityElement(children: .contain)
+        .help(entry.fileName + " · " + entry.formattedDate)
+        .accessibilityElement(children: .combine)
     }
 
     private var detailText: String {
         let preview = entry.searchPreview(for: searchQuery)
         guard !preview.isEmpty else { return entry.formattedDate }
-        return "\(preview) · \(entry.formattedDate)"
+        return preview
     }
 }
 
@@ -1584,7 +1468,7 @@ private struct ErrorDetailsSheet: View {
         if normalized.contains("out of memory") || normalized.contains("graphics memory") || normalized.contains("insufficient memory") {
             return (
                 "Not enough memory to finish",
-                "Parrocchettami already tried a lower-memory CPU fallback. Close memory-heavy apps, then try the transcription again."
+                "Close memory-heavy apps, then try the transcription again."
             )
         }
         if normalized.contains("model") && (normalized.contains("missing") || normalized.contains("not found") || normalized.contains("corrupt")) {
@@ -1599,7 +1483,16 @@ private struct ErrorDetailsSheet: View {
                 "The file may use an unsupported or damaged audio format. Try exporting it as WAV, M4A, or MP3."
             )
         }
-        if normalized.contains("permission") || normalized.contains("microphone access") {
+        if normalized.contains("export") {
+            return ("Couldn’t export", "Choose another folder or check the available disk space and folder permissions.")
+        }
+        if normalized.contains("recording write failed") {
+            return ("Recording paused", "Some audio could not be saved. Check free disk space before resuming or finishing this take.")
+        }
+        if normalized.contains("no microphone") || normalized.contains("recording failed") || normalized.contains("cannot resume recording") {
+            return ("Recording unavailable", message)
+        }
+        if normalized.contains("microphone access") {
             return (
                 "Microphone access is needed",
                 "Allow microphone access in System Settings → Privacy & Security → Microphone, then try again."

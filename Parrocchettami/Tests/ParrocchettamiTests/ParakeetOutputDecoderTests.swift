@@ -2,6 +2,15 @@ import XCTest
 @testable import Parrocchettami
 
 final class ParakeetOutputDecoderTests: XCTestCase {
+    func testDiagnosticsOmitTranscriptContentEvenOnFailure() throws {
+        let data = Data(#"{"text":"private recording","words":[]}"#.utf8)
+        let result = try ParakeetOutputDecoder.decode(ProcessOutput(terminationStatus: 0, data: data))
+        XCTAssertFalse(result.debugLog.contains("private recording"))
+        XCTAssertThrowsError(try ParakeetOutputDecoder.decode(ProcessOutput(terminationStatus: 11, data: data))) {
+            XCTAssertFalse($0.localizedDescription.contains("private recording"))
+        }
+    }
+
     func testRecognizesMetalOutOfMemoryFailure() {
         let raw = """
         ggml_metal_device_init: GPU name: MTL0 (Apple M1)

@@ -14,15 +14,17 @@ struct SettingsView: View {
                         get: { transcriber.betaEnabled },
                         set: { enabled in Task { await transcriber.setBetaEnabled(enabled) } }
                     ))
-                    .disabled(transcriber.isTranscribing || transcriber.batchActive || transcriber.isInstalling)
+                    .disabled(transcriber.engineLocked)
                     if transcriber.betaEnabled {
                         Picker("Engine", selection: Binding(get: { transcriber.engine }, set: { value in
                             Task { await transcriber.selectEngine(value) }
                         })) {
                             ForEach(TranscriptionEngine.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
-                        .disabled(transcriber.isTranscribing || transcriber.batchActive || transcriber.isInstalling)
-                        if transcriber.isTranscribing || transcriber.batchActive {
+                        .disabled(transcriber.engineLocked)
+                        if transcriber.recordingActive {
+                            Text("Finish recording before switching engines.").font(.caption)
+                        } else if transcriber.isTranscribing || transcriber.batchActive {
                             Text("You can switch after this transcription or queue finishes.").font(.caption)
                         } else if transcriber.isInstalling {
                             HStack { ProgressView().controlSize(.small); Text("Preparing the speech model…") }
@@ -46,7 +48,10 @@ struct SettingsView: View {
                     Text(transcriber.betaEnabled ? transcriber.engine.detail : "Use Parakeet by default. Turn this on to try FluidAudio or Cohere. Models download only when requested.")
                 }
                 Section {
-                    Picker("Default language", selection: $defaultTranscriptionLanguage) {
+                    Picker("Default language", selection: Binding(
+                        get: { transcriber.engine.language(for: defaultTranscriptionLanguage).code },
+                        set: { defaultTranscriptionLanguage = $0 }
+                    )) {
                         ForEach(transcriber.engine.languages) { language in
                             Text(language.name).tag(language.code)
                         }
@@ -56,7 +61,9 @@ struct SettingsView: View {
                 } header: {
                     Text("Language")
                 } footer: {
-                    Text("Applies to new files and recordings.")
+                    Text(transcriber.engine.language(for: defaultTranscriptionLanguage).code == defaultTranscriptionLanguage
+                         ? "Applies to new files and recordings."
+                         : "This engine uses Auto-detect. Your saved language is still available with compatible engines.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -83,10 +90,12 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("Version", value: appVersion)
-
-                    Button("Check for Updates…") { appUpdater.checkForUpdates() }
-                        .disabled(!appUpdater.canCheckForUpdates)
+                    HStack {
+                        Text("Version " + appVersion)
+                        Spacer()
+                        Button("Check for Updates…") { appUpdater.checkForUpdates() }
+                            .disabled(!appUpdater.canCheckForUpdates)
+                    }
                 } header: {
                     Text("Updates")
                 }

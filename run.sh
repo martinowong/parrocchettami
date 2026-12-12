@@ -8,9 +8,10 @@ export PARROCCHETTAMI_HOME="$SCRIPT_DIR"
 
 echo "Building Parrocchettami..."
 cd "$APP_DIR"
-swift build -c release 2>&1
+bash "$SCRIPT_DIR/scripts/build-macos.sh" -c release 2>&1
 
-BIN_SRC="$(swift build -c release --show-bin-path)/Parrocchettami"
+BIN_DIR="$(bash "$SCRIPT_DIR/scripts/build-macos.sh" -c release --show-bin-path)"
+BIN_SRC="$BIN_DIR/Parrocchettami"
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
@@ -25,7 +26,7 @@ mkdir -p "$APP_BUNDLE/Contents/Resources/Tutorial"
 cp "$SCRIPT_DIR/Assets/Tutorial/"*.png "$APP_BUNDLE/Contents/Resources/Tutorial/"
 
 # Bundle Sparkle framework
-SPARKLE_SRC="$(swift build -c release --show-bin-path)/Sparkle.framework"
+SPARKLE_SRC="$BIN_DIR/Sparkle.framework"
 if [ -d "$SPARKLE_SRC" ]; then
     mkdir -p "$APP_BUNDLE/Contents/Frameworks"
     cp -Rf "$SPARKLE_SRC" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"

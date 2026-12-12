@@ -4,6 +4,12 @@ import XCTest
 @testable import Parrocchettami
 
 final class MarkdownFormattingTests: XCTestCase {
+    func testPreviewPreservesParagraphsAndInlineFormatting() {
+        let rendered = MarkdownFormatting.render("First **line**.\n\nSecond _line_.")
+        XCTAssertEqual(String(rendered.characters), "First line.\n\nSecond line.")
+        XCTAssertTrue(rendered.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+    }
+
     func testBoldWrapsAndUnwrapsSelection() {
         let wrapped = MarkdownFormatting.toggling(
             .bold,

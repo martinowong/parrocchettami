@@ -59,7 +59,7 @@ class AudioRecorder: NSObject, ObservableObject {
     }
 
     func startRecording() -> String? {
-        guard !isFinishingRecording else {
+        guard !isRecording, !isFinishingRecording else {
             return "Please wait for the previous recording to finish."
         }
 
@@ -96,6 +96,10 @@ class AudioRecorder: NSObject, ObservableObject {
         }
 
         let inputFormat = input.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            scanMics()
+            return "The selected microphone is unavailable. Choose another input and try again."
+        }
 
         guard let outputFile = try? AVAudioFile(forWriting: rawURL, settings: inputFormat.settings) else {
             return "Cannot create audio file"
